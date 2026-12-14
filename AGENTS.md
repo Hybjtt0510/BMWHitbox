@@ -1,0 +1,197 @@
+# AGENTS.md — BMWHitbox
+
+> 面向维护本项目的 agent。人类使用说明见 [README.md](README.md)。
+>
+> 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或无蓝框**。
+>
+> 当前公开版本：**0.5-beta**（测试版 0.5；内部迭代号为 1.8.9）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+
+---
+
+## 0. 硬规则（先看）
+
+1. **Agent 不启动游戏。** 游戏由用户从 Steam 启动/退出；部署、替换 DLL、改配置都必须在游戏完全关闭时进行。
+2. **只新增/替换本 Mod 的二进制和脚本。** 不要用自己的文件覆盖 CSharpLoader、UE4SS、游戏 DLL、pak 或存档。安装前备份目标文件。
+3. **不把游戏程序集、提取的 C# 引用 DLL、游戏资源、日志、个人路径、token 提交到 Git。** `refs/` 已在 `.gitignore` 中。
+4. **源码为唯一真值。** `dist/` 是 `scripts/build.ps1` 的产物；需要发布时从源码重建，不要手改 DLL/Lua 或让 `dist/` 与源码漂移。
+5. **不要在游戏线程做重活。** 全表扫描 UObject、逐帧文件 I/O、每事件 `TryRunOnGameThread`、在菜单线程直接调游戏 API 都是已经踩过的闪退/撞库点。
+6. **不要凭空造判定。** 以游戏事件和 shape 为准；空 shape warning 最多记录 `WARN EMPTY`，不要凭招式名补几何。
+7. **测试拿不到真机时，只做构建 + `VerifyBindings` 预检。** 实机画面/闪退只能由用户启动游戏验证。
+
+---
+
+## 1. 架构与数据流
+
+```text
+UE4SS Lua (src/ShapeBridge/main.lua)
+  hook BANS_GSSweepCheck / BANS_GSAttackWarnning / BANS_GSSpawnBullets / projectile events
+        ├─ events.tsv（后台线程可读）
+        └─ control.tsv（速度、显示开关、focus_apply_seq 等）
+
+C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
+  PollLoop（后台）：读 events.tsv -> 入队
+  游戏线程 native ticker：消费事件、读 control.tsv、更新 UMG
+  菜单线程（Win32）：F9 面板，只改自身状态 / 写 menu_cmd.txt
+  读取玩家属性并写 Pevalue/DmgDef（游戏线程）
+
+原生 BMWSpeed.dll（src/Speed/BMWSpeed.cpp）
+  patch 游戏目录模块 IAT 的 QueryPerformanceCounter
+  1x：无锁快路径；非 1x：seqlock + 绝对 base 映射
+```
+
+关键文件/概念：
+
+| 文件 | 作用 |
+|---|---|
+| `main.lua` | Lua hook、事件写出、`control.tsv` 生产者、热键、F9 命令接收 |
+| `BMWShapeBridge.cs` | 核心 Mod：轮询事件、shape/投射物读取、UMG、F9 命令、监测 |
+| `TrainerMenu.cs` | F9 独立 Win32 浮层线程 |
+| `HitboxWidgetFactory.cs` | UMG 控件池/画布/投影 |
+| `NativeSpeed.cs` | 加载 `BMWSpeed.dll`，延迟安装 QPC hook |
+| `BMWSpeed.cpp` | QPC 时间缩放原生实现 |
+| `VerifyBindings.cs` | 不启动游戏的 JIT 预检工具 |
+
+日志位置：`%LOCALAPPDATA%\b1\shape_bridge\`。`bridge.log` 是主日志；`events.tsv` 是事件流水；`events.tsv.lua.log` 是 Lua 侧 hook 结果。
+
+---
+
+## 2. 必须保留的最小游戏语义
+
+只为解释颜色/失效，不是游戏资料库：
+
+- `BANS_GSAttackWarnning`：蓝 warning（攻击预警/闪身判定形状）。只有它在玩家位置命中时，玩家侧 `BUS_PreciseDodgeComp` 才会打开精闪窗口。
+- `BANS_GSSweepCheck`：黄 damage（实际受击判定）。
+- `AttackWarnningCheckShape` 里的 `PD_` socket 可能是**真正的 warning 判定形状**，不是预览；`v1.5.4` 一刀切跳过 `PD_` 曾导致黑熊精多段下砸/踩脚无蓝框。当前代码对 warning 照常写 `PD_`，只有非 warning 才跳过。
+- 空 shape 的 `BANS_GSAttackWarnning` 无法由本 Mod 画出真实几何；只打 `WARN EMPTY`，用 `monitor.on` 确认是否真的开窗。
+- 投射物蓝框：`BGUBulletBaseCS` 在 `bEnableAttackWarning && bHasDmgEffect` 时是蓝；`BGUMagicFieldBaseCS` 只在 `bAttackWarningTriggerPreciseDodge=true` 时是蓝。不要只看单个配置字段。
+- 黑熊精的 `socket=BPOD`、`radius>=500` 常驻黄球要过滤，但只过滤非 warning；蓝 warning 不能被吞。
+- 玩家精闪窗口状态：`BUS_PreciseDodgeComp.PreciseDodgeData` 的 `CurrentPreciseDodgeTimeSeconds`（窗口内 >0）。监测以此为准，不用“是否播放了闪身动作”代替。
+
+---
+
+## 3. 闪退/卡死：必须守住的约束
+
+### 3.1 AOT 驱动与线程
+
+- AOT 下 `FTicker.AddTicker` 是空实现；主驱动是反射调用 native `Reg_CoreTicker`。只在前者失败时用限量回退。
+- **不要**在每个事件/每帧调用 `TryRunOnGameThread`。Mono 蹦床用完后会出现 `Ran out of trampolines of type 1 in 'mscorlib.dll'`。
+- 后台线程只允许读文件、入队、写日志；`UObject`/`UMG`/玩家属性只能在游戏线程访问。
+- F9 菜单是独立 Win32 线程：**绝不能在菜单线程调游戏对象**，只能通过 `SetCurrent` 传值、写 `menu_cmd.txt` 发命令。
+
+### 3.2 对象生命周期/切图
+
+- 使用或访问 UObject 前校验 `IsValidLowLevel()` / `IsPendingKill` / `IsPendingKillPending()`；组件、骨骼网格、socket 都要校验，异常要捕获。
+- 关卡切换时只丢引用，不在加载中 `SetVisibility`/销毁 UMG；`_lastWorld` 失效时必须 `ClearBindingsFast()` 并返回。
+- 玩家查找必须跳过 `Default__*` CDO（其属性可能是 `-1/-1`），优先 `GetPlayerCharacter()`，再低频扫描对象。
+- 不要缓存跨世界的 `UObject` 包装器；跨世界继续调用会访问已释放对象。
+- 切图/加载期间不要创建/销毁控件，也不要在加载钩子里做扫描。不要注册 UE4SS 的 LoadMap hook；本机曾导致启动崩溃。
+
+### 3.3 UMG/绑定
+
+- 只在游戏线程创建 UMG；不要在战斗已开始的首帧一次创建成百上千控件。当前通过预先创建 2400 个隐藏控件池、约 8 个/帧来移除首帧卡顿。
+- 控件池必须有归还路径；`WIDGET FAIL`/`WARN LIMIT` 的日志路径不能删除。
+- `MAX_BINDINGS=600`，蓝 warning 满容量时淘汰黄 damage；黄线不能占满容量把蓝线静默挤掉。超过单 Notify shape 上限要打 `WARN SHAPE TRUNC`/`SWEEP SHAPE TRUNC`。
+- UMG 画布来自 `GSE.GSUI.GSUI.UIMgr.FindUIPage(world, 2).MainCon`；缓存前要校验 world 和 canvas 仍有效。
+
+### 3.4 原生 QPC 钩子（闪退/崩溃边界）
+
+- 只在首次请求非 1x 速度时安装；启动/1x 不安装、不启动后台重扫。
+- 1x 必须走无锁快路径（真实 QPC + offset）；不要直接返回裸真实 QPC，否则时间倒跳。
+- 非 1x 读取端是 seqlock + 绝对 base 映射，**不要重新引入每调用一次的自旋锁/累加器**（v1.8.7 之前的时间抖动/竞争根因）。
+- 真实时间用 `ntdll!NtQueryPerformanceCounter`；不要调用被钩住的 QPC 原函数。速度切换只由写锁串行化。
+- `BMWSpeed.cpp` 文件保持 **ASCII 注释**，MSVC 默认代码页 936，UTF-8 中文注释曾导致编译错误。
+- 钩子安装返回 0 时，C# 只能回退 `SetGlobalTimeDilation`；不要在 1x 默认碰时间膨胀。
+
+### 3.5 加载器/安装
+
+- 不修改 CSharpLoader 或 UE4SS 本体；本 Mod 的目录是 `CSharpLoader\Mods\BMWShapeBridge` 与 `ue4ss\Mods\BMWNativeObserver\Scripts`。
+- UE4SS 必须在 `ue4ss\Mods\mods.txt` 里启用 `BMWNativeObserver : 1`；CSharpLoader 需要对应 DLL。
+- 安装/替换前退出游戏；启动后再替换 DLL 不能热更新，且可能崩溃/锁文件。
+- 用户同时开其它 UMG/性能类 C# Mod 时的卡死风险会叠加；排查时使用最小 Mod 集。
+
+---
+
+## 4. 卡顿：性能陷阱
+
+- QPC 每个调用拿全局锁会拖慢游戏/渲染/音频；当前实现无锁读取，只对变速操作加写锁。
+- 不要恢复每 2 秒的后台 IAT 重扫线程；不要在 1x 常驻慢路径。
+- 不要在游戏线程逐帧扫全部 Montage/对象表（会掉到 1–10 FPS）；低频且有限量地扫描/缓存。
+- 不要在游戏线程同步写大文件。`bridge.log`、快照、`events.tsv` 的写入均走队列/后台；队列有上限并记录丢弃。
+- `PollLoop` 的频率由显示开关决定（显示框时 1ms，否则 8ms），并配 `timeBeginPeriod(1)`；降低轮询频率会增加显示延迟，但不要无脑对所有后台线程都开 1ms。
+- UMG 预创建/缓存、F9 双缓冲和“只在值变化时重绘”不要轻易删掉，这些是首帧/菜单卡顿的修复。
+- 精确窗口监测（`monitor.on`）会在游戏线程按约 15ms 反射读取属性；只在排查时开启，测完删除该文件并重启。
+- 复杂调试日志（`STAT`、`PERF`、`MON`）比静默更昂贵；需要排查时保留，不要长期加更高频的逐帧输出。
+
+---
+
+## 5. “没有蓝框/失效”的排查顺序
+
+1. 看启动日志：`init v0.5-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开蓝框、游戏是否在前台、`NumLock` 是否打开。
+3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
+4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
+5. 颜色来源是否正确：子弹/魔法场规则；不要把魔法场的 `bAttackWarningTriggerPreciseDodge=false` 画蓝；不要把黄框覆盖问题当缺蓝。
+6. 是否被过滤：黑熊 BPOD 只过滤非 warning，其它 Boss 不动；warning 的 `PD_` 不能跳过。
+7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有蓝框”；没有进入窗口不能证明招式实际能闪。
+8. 速度/热键无反应：看 `SPEEDHACK install patched=...`、`control.tsv` 的 `global=`、`focus_apply_seq=`、`focus_lock=`；F9 命令走 `menu_cmd.txt` 的 seq，被测试宿主推高后会被忽略。
+
+不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
+
+---
+
+## 6. 构建、预检、版本
+
+本仓库不包含游戏引用程序集。需要本地已有（从游戏安装/提取）：
+
+```text
+UnrealEngine.dll
+UnrealEngine.Runtime.dll
+b1.Native.dll
+BtlSvr.Main.dll
+B1UI_GSE.Script.dll
+b1.NativePlugins.dll
+GSE.ProtobufDB.dll
+```
+
+以及游戏 `CSharpLoader\CSharpModBase.dll`。
+
+```powershell
+# 1) 构建 native + C# + 运行预检
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 `
+  -GameDir "D:\Steam\steamapps\common\BlackMythWukong" `
+  -RefDir "D:\path\to\refs"
+
+# 2) 安装 dist（游戏必须关闭）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -GameDir "D:\Steam\steamapps\common\BlackMythWukong"
+```
+
+- C# 使用 .NET Framework 4 的 `csc.exe`（C# 5 语法），不要引入 C# 6+ 语法。
+- 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
+- 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
+- 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
+- 公开发布：本仓库按 `v0.5-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
+
+---
+
+## 7. 已知失效/限制（维护时不要误解）
+
+- 多段招式只会在实际播放的动画段触发对应 Notify；没触发不等于 Mod 丢框。
+- 一些 warning 的 shape 列表在游戏数据里为空（黑熊 `Atk_Fast_02` 的若干段、`FireWind` 的若干段等）；不要补假框。
+- 黑熊精 `BPOD` 常驻黄框是有意被过滤的；其它 Boss 的 BPOD 不要一起隐藏。
+- 部分 Boss/全部招式和全部 UI 的时间倍率尚未逐一验证。
+- 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
+- F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
+- 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
+
+---
+
+## 8. 提交/发布前检查
+
+- [ ] `scripts/build.ps1` 构建成功，`VerifyBindings` 输出 `ALL OK`
+- [ ] Lua 语法通过（可用 Lua 解释器 `compile` 而不执行；不要在游戏里靠报错发现语法）
+- [ ] `dist/` 文件与源码版本一致
+- [ ] 没有提交日志、个人路径、游戏 DLL、token、临时 profile/cookie
+- [ ] 若涉及 UI/布局修改，先记录“未实机验证”
+- [ ] 用户已在实机确认关键场景（蓝框/热键/速度）后，才把发布说明写成“已验证”

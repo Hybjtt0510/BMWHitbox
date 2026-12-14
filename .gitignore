@@ -1,0 +1,16 @@
+# Local build inputs (proprietary game assemblies; never commit)
+refs/
+
+# Build intermediates / editor state
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log
+*.bak*
+.vs/
+
+# User data / private files that must not be published
+monitor.on
+focus_preset.txt
+speed_presets.txt
