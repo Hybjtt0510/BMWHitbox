@@ -1,14 +1,12 @@
 # BMWHitbox
 
-**《黑神话：悟空》判定框可视化 Mod · v0.6 测试版**
+**《黑神话：悟空》判定框可视化 Mod · v0.7 测试版**
 
 把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、无敌等测试工具。
 
-> 这是测试版 0.6，仅供学习、单机测试与个人调试使用。建议先备份存档；本 Mod 会修改运行中的角色属性、注入 QPC 时钟钩子。游戏更新后类名、字段或偏移可能变化，导致部分功能失效或闪退。
+> 这是测试版 0.7，仅供学习、单机测试与个人调试使用。建议先备份存档；本 Mod 会修改运行中的角色属性、注入 QPC 时钟钩子。游戏更新后类名、字段或偏移可能变化，导致部分功能失效或闪退。
 >
-> **下载：** <https://github.com/Hybjtt0510/BMWHitbox/releases/tag/v0.6-beta> （下载最新的测试版 zip；也可以直接使用仓库中的 `dist\`）。
->
-> 0.6 以修复判定框显示问题为主，对应的内部构建号为 1.9.10。
+> **下载：** <https://github.com/Hybjtt0510/BMWHitbox/releases/tag/v0.7-beta> （下载最新的测试版 zip；也可以直接使用仓库中的 `dist\`）。
 
 ---
 
@@ -24,6 +22,7 @@
 
 - **闪身判定框（蓝色）**：`BANS_GSAttackWarnning` 的攻击预警判定球，以及带真实闪身窗口的子弹/法术场 warning。
 - **攻击判定框（黄色）**：`BANS_GSSweepCheck` 的伤害判定球，以及投射物伤害体。
+- **技能效果范围（SkillEffect）**：通过 `BAN_GSTriggerEffect` 读取技能效果描述并绘制范围（当前支持 `AnnularSector` / `Circle`），用于补充 BANS 之外的伤害范围（例如部分闪电、冲击波）；显示跟随 `Num3` 攻击判定框。瞬时伤害的显示窗口较短（约 140ms），偏平圆柱冲击波只画上环。
 - **精确闪身窗口**：闪身判定框区域命中玩家时，游戏会打开 `BUS_PreciseDodgeComp` 的精确闪身窗口；Mod 可按这个窗口提供监测日志（默认关闭）。
 - **全局速度**：`0.05x–20x` 的全局 QPC 倍速；默认慢速预设 `0.1x`，快速预设 `10x`，数字小键盘可随时加减速、复原。
 - **F9 面板**：设置当前棍势、攻击、伤害减免，编辑速度预设，切换满棍势/无敌，显示完整快捷键表。
@@ -34,7 +33,7 @@
 - **黑熊精 BPOD 处理**：隐藏黑熊精那个常驻且不造成伤害的 BPOD 巨大攻击判定框；不影响闪身判定框。
 - **投射物/魔法场区分**：蓝/黄按实际可触发闪身的来源分类，而不是只看配置字段名。
 - **尺寸与显示修正**：支持 `CustomShape(5)` 的静态网格包围盒；投射物按 `CheckShapeIsValid` / `EnableSweepCheck` / `SweepDelayTimer` 门控；非伤害子弹按 `bHasDmgEffect` 过滤。
-- **事件与诊断日志**：记录 BANS 事件、投射物、形状、绑定、速度/帧间隔和精确窗口监测。
+- **事件与诊断日志**：记录 BANS、投射物、SkillEffect 触发、形状、绑定、速度/帧间隔和精确窗口监测。
 
 ---
 
@@ -115,7 +114,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 >
 > F9 面板只在游戏窗口处于前台时显示；切到其它程序会隐藏。
 >
-> 0.6 起统一使用“闪身判定框 / 攻击判定框”的称呼；它们分别以蓝色 / 黄色显示。
+> 本 Mod 统一使用“闪身判定框 / 攻击判定框”的称呼；它们分别以蓝色 / 黄色显示。
 
 ### 热键
 
@@ -140,6 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 - **闪身判定框（蓝色）**是游戏的攻击预警/可闪范围。只有玩家位于闪身判定框范围内时，游戏才会为精确闪身组件打开窗口；闪身判定框不等于攻击判定框。
 - **攻击判定框（黄色）**是实际伤害判定的范围/时间。
+- **技能效果范围（SkillEffect）**也显示在攻击判定框层（`Num3`），用于 BANS/投射物之外的伤害效果（例如部分闪电、冲击波）。它是一次性触发，显示时间短，不代表持续判定。
 - 两者可以同时出现，也可能只在空间上部分重叠。闪身判定框出现时不要假设一定会掉血；攻击判定框出现也不代表一定能精确闪身。
 - 游戏中还有**没有任何 shape 的 warning 记录**。本 Mod 不会为这种记录凭空造一个闪身判定框；可通过日志和精确窗口监测判断这一招是否真的可闪。
 - 当闪身判定框与攻击判定框完全重合时，为避免黄色线条盖住蓝色线条，默认只显示闪身判定框；此时关闭 `Num2` 可以看到攻击判定框。
@@ -178,7 +178,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 | 文件 | 用途 |
 |---|---|
 | `bridge.log` | C# 主日志：启动版本、钩子状态、事件处理、框生成、`STAT`、`PERF`、`MON` |
-| `events.tsv` | Lua 写出的 BANS/投射物事件 |
+| `events.tsv` | Lua 写出的 BANS/投射物/SkillEffect 事件 |
 | `events.tsv.lua.log` | Lua hook/热键加载结果 |
 | `control.tsv` | 当前速度、显示开关、控制序号 |
 | `speed_presets.txt` | 慢速/快速预设值 |
@@ -187,11 +187,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 ### 常见问题
 
-- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.6-beta` 和 `HOOKS ON`。
+- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.7-beta` 和 `HOOKS ON`。
 - **某一招没有闪身判定框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
 - **只有攻击判定框没有闪身判定框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
-- **黑熊精某个下砸/踩脚没有闪身判定框**：0.5 起已修复部分 warning 仅含 `PD_` socket 时被跳过的问题；0.6 保持该修复。若仍有缺框，开启精确窗口监测后反馈日志。
-- **投射物判定框尺寸异常**：0.6 支持 `CustomShape(5)` 的静态网格包围盒，并加入投射物激活门控；如果仍有异常，请附对应时间段的 `bridge.log`，重点看 `CUSTOM`、`CHECK`、`sweep` 相关行。
+- **黑熊精某个下砸/踩脚没有闪身判定框**：已修复部分 warning 仅含 `PD_` socket 时被跳过的问题。若仍有缺框，开启精确窗口监测后反馈日志。
+- **投射物判定框尺寸异常**：支持 `CustomShape(5)` 的静态网格包围盒，并加入投射物激活门控；如果仍有异常，请附对应时间段的 `bridge.log`，重点看 `CUSTOM`、`CHECK`、`sweep` 相关行。
+- **技能效果范围不显示或位置不对**：确认 `Num3` 已打开；在 `bridge.log` 中查找 `SKILLTRIGGER` 与 `SKILLRANGE unsupported`。目前只绘制 `AnnularSector` / `Circle`，其它 `RangeType` 会记录 unsupported；没有 `SKILLTRIGGER` 表示对应 notify 没有触发。
 - **减速后卡顿**：QPC 路径使用非 1x 无锁读取；若再次遇到，保留 `bridge.log` 中的 `PERF` 行。
 - **游戏闪退**：先确认是否同时装了两个以上重度 UI/性能类 C# Mod。退出游戏，保留 `b1.log` 与 `UE4SS.log`，再尝试只保留本 Mod 和加载器。不要在关卡加载过程中反复切图或热插拔 Mod。
 - **F9 打不开**：先点一下游戏让它在前台；F9 是独立 Win32 浮层，切到其它程序会隐藏。若快捷键被其它软件占用，可在日志里查看 `RegisterHotKey` 错误。
@@ -220,13 +221,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 ## 已知限制
 
-- 这是 **v0.6 测试版**。0.5 阶段验证过寅虎、黑熊精等；0.6 的修复在幽魂、灵虚子、鸦香客、广谋、白衣秀士上确认通过。其它 Boss、所有招式阶段和所有游戏版本尚未逐一验证。
+- 这是 **v0.7 测试版**。此前的测试主要集中在寅虎、黑熊精、幽魂、灵虚子、鸦香客、广谋、白衣秀士等部分 Boss/招式上；其它 Boss、所有招式阶段和所有游戏版本尚未逐一验证。
 - 游戏更新后反射字段、类名或资产结构可能变化，本 Mod 可能失效或崩溃；这类问题需要重新适配。
 - 部分 warning 在游戏数据里没有 shape；本 Mod 不补画不存在的判定。
 - 极少数尚未单独处理的形状类型（例如 `CheckShapeType` 的 `0`/`4`）可能回退到组件或 Actor 包围盒，尺寸不一定完全准确。
-- 投射物/魔法场的判定框是对游戏判定数据的可视化近似，不保证与实际碰撞逐面一致。
+- 投射物/魔法场与 SkillEffect 的判定框是对游戏判定数据的可视化近似，不保证与实际碰撞逐面一致。
+- 技能效果范围目前只覆盖 `AnnularSector` / `Circle`；其它范围类型只会记录 `SKILLRANGE unsupported`，不会凭空画圆。
 - 蓝黄完全重合时只保留闪身判定框，这是有意设计；需要看攻击判定框时关闭 `Num2`。
-- 剩余 BANS Lua hook 仍可能是未来闪退的来源；0.6 已移除较高风险的对象生命周期 hook、自动快照触发和周期全量扫描。
+- 剩余 BANS Lua hook 仍可能是未来闪退的来源；较高风险的对象生命周期 hook 和自动快照触发已移除。
 - 全局倍速基于 QPC 钩子，目标是影响游戏世界/菜单/过场等同一时钟的部分；不同 UI 是否全部跟随尚未完整验证。
 - 速度操作会改变游戏逻辑时间。不要在需要正常计时、联机或其它不希望改变时间的场景中使用。
 - 与其它 C#/UMG Mod（尤其实时信息面板、调试面板）同时使用时，资源与游戏线程开销会叠加；遇到闪退/卡顿请先用最小 Mod 集复现。
@@ -237,7 +239,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 ## 反馈问题时请附上
 
-- 版本号（应看到 `init v0.6-beta`）。
+- 版本号（应看到 `init v0.7-beta`）。
 - 发生了哪些招式/阶段，闪身判定框还是攻击判定框缺失。
 - `bridge.log` 相关时间段（可附完整文件）以及 `events.tsv.lua.log`。
 - 若反馈精确窗口问题，提供开启 `monitor.on` 后的 `MON` 行。

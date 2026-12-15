@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.6-beta**（测试版 0.6；内部迭代号为 1.9.10）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.7-beta**（测试版 0.7；内部迭代号为 1.9.10，含 2026-12-16 补充）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```text
 UE4SS Lua (src/ShapeBridge/main.lua)
-  hook BANS_GSSweepCheck / BANS_GSAttackWarnning / BANS_GSSpawnBullets
+  hook BANS_GSSweepCheck / BANS_GSAttackWarnning / BANS_GSSpawnBullets / BAN_GSTriggerEffect 等
         ├─ events.tsv（后台线程可读）
         └─ control.tsv（速度、显示开关、focus_apply_seq 等）
 
@@ -40,6 +40,8 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 ```
 
 > v1.9.9 起 Lua 不再注册 `NotifyOnNewObject` 或投射物 actor 的生命周期 hook；投射物由 BANS spawn 即时触发 C# 扫描，另有约 0.5 秒一次的轻量 `scan` 事件补充。不要为了“更及时”把这些高风险 hook 加回来。
+>
+> 发布快照不启用临时的周期诊断扫描（全量 `AnimMontage` / 全量角色扫描）；需要排查时在本地临时加，不要把这类扫描带进发布包。
 
 关键文件/概念：
 
@@ -63,6 +65,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 - `BANS_GSAttackWarnning`：蓝 warning（攻击预警/闪身判定形状）。只有它在玩家位置命中时，玩家侧 `BUS_PreciseDodgeComp` 才会打开精闪窗口。
 - `BANS_GSSweepCheck`：黄 damage（实际受击判定）。
+- `BAN_GSTriggerEffect` → `GetSkillEffectDesc` 的 `SkillDamage` 范围（如部分闪电/冲击波）没有 BANS shape：按游戏返回的 `RangeType` / `RangeParam` 绘制；当前只支持 `AnnularSector` / `Circle`，其它类型记录 `SKILLRANGE unsupported`。不要按 Boss 名 / EffectID 白名单补几何；它是一次性触发，不是持续判定。
 - `AttackWarnningCheckShape` 里的 `PD_` socket 可能是**真正的 warning 判定形状**，不是预览；`v1.5.4` 一刀切跳过 `PD_` 曾导致黑熊精多段下砸/踩脚没有闪身判定框。当前代码对 warning 照常写 `PD_`，只有非 warning 才跳过。
 - 空 shape 的 `BANS_GSAttackWarnning` 无法由本 Mod 画出真实几何；只打 `WARN EMPTY`，用 `monitor.on` 确认是否真的开窗。
 - 投射物闪身判定框：`BGUBulletBaseCS` 在 `bEnableAttackWarning && bHasDmgEffect` 时是蓝；`BGUMagicFieldBaseCS` 只在 `bAttackWarningTriggerPreciseDodge=true` 时是蓝。不要只看单个配置字段。
@@ -117,7 +120,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 - QPC 每个调用拿全局锁会拖慢游戏/渲染/音频；当前实现无锁读取，只对变速操作加写锁。
 - 不要恢复每 2 秒的后台 IAT 重扫线程；不要在 1x 常驻慢路径。
-- 不要在游戏线程逐帧扫全部 Montage/对象表（会掉到 1–10 FPS）；低频且有限量地扫描/缓存。
+- 不要在游戏线程逐帧扫全部 Montage/对象表（会掉到 1–10 FPS）；低频且有限量地扫描/缓存。不要恢复临时的周期性全量 `AnimMontage` / 全量角色诊断扫描。
 - 不要在游戏线程同步写大文件。`bridge.log`、快照、`events.tsv` 的写入均走队列/后台；队列有上限并记录丢弃。
 - `PollLoop` 的频率由显示开关决定（显示框时 1ms，否则 8ms），并配 `timeBeginPeriod(1)`；降低轮询频率会增加显示延迟，但不要无脑对所有后台线程都开 1ms。
 - UMG 预创建/缓存、F9 双缓冲和“只在值变化时重绘”不要轻易删掉，这些是首帧/菜单卡顿的修复。
@@ -128,7 +131,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.6-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+1. 看启动日志：`init v0.7-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -136,6 +139,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 6. 是否被过滤：黑熊 BPOD 只过滤非 warning，其它 Boss 不动；warning 的 `PD_` 不能跳过。
 7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有闪身判定框”；没有进入窗口不能证明招式实际能闪。
 8. 速度/热键无反应：看 `SPEEDHACK install patched=...`、`control.tsv` 的 `global=`、`focus_apply_seq=`、`focus_lock=`；F9 命令走 `menu_cmd.txt` 的 seq，被测试宿主推高后会被忽略。
+9. 技能效果范围（闪电等）：看 `bridge.log` 的 `SKILLTRIGGER` / `SKILLRANGE unsupported`；没有 `SKILLTRIGGER` 是 notify 没触发，`unsupported` 是范围类型没覆盖。
 
 不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
 
@@ -172,7 +176,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.6-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.7-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -184,6 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 黑熊精 `BPOD` 常驻攻击判定框是有意被过滤的；其它 Boss 的 BPOD 不要一起隐藏。
 - 部分 Boss/全部招式和全部 UI 的时间倍率尚未逐一验证。
 - 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
+- SkillEffect 范围目前仅覆盖 `AnnularSector` / `Circle`；其它 `RangeType` 只记录 `SKILLRANGE unsupported`，不要凭 Boss 名 / EffectID 补几何。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
 

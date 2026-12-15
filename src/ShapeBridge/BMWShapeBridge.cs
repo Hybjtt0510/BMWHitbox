@@ -29,11 +29,12 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.6-beta"; } }
+        public string Version { get { return "0.7-beta"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
         private const int BULLET_SEGMENTS = 8;
+        private const int CYLINDER_SEGMENTS = 16;
         // v1.1：每帧最多允许多少条线（一条线 = 一个 Binding）
         private const int MAX_BINDINGS = 600;
         // v1.8.6：一次 warning/sweep Notify 最多读取多少条 shape；warning 优先。
@@ -41,6 +42,10 @@ namespace BMWShapeBridge
         private const int MAX_SWEEP_SHAPES_PER_NOTIFY = 8;
         // v1.1：投射物/激光这类“永不超时”的框，最多活 20 秒（防止 actor 复用导致常驻）
         private const int NEVER_LIFETIME_MS = 20000;
+        // 瞬间伤害没有持续判定：20ms 点亮 + 120ms 衰减后立即消失。
+        private const int SKILL_HIT_GROW_MS = 20;
+        private const int SKILL_HIT_FADE_MS = 120;
+        private const float FLAT_CYLINDER_HEIGHT_RATIO = 0.15f;
         // v1.1：身体 socket 锚点：0=socket 原值（默认），1=actor 中心，2=actor bounds 中心
         private static readonly int BODY_ANCHOR = 0;
 
@@ -66,11 +71,14 @@ namespace BMWShapeBridge
             public string Key;
             public bool Warning;
             public float Thickness;
+            public int GrowMs;
+            public int FadeMs;
             public double BornMs;
             public double ExpireMs;
             public bool NeverExpire;
             public bool LongLogged;
             public bool LocalComp;
+            public bool ScaleLocal;
             public int LastSeen;
         }
 
@@ -104,6 +112,9 @@ namespace BMWShapeBridge
             public bool DodgeWarning;
             public bool SweepWaitLogged;
             public bool WarningEnabled;
+            public string CustomMesh;
+            public bool CustomIsCylinder;
+            public bool CustomIsSphere;
         }
 
         private static string _dir;
@@ -134,6 +145,19 @@ namespace BMWShapeBridge
         private static int _lastRealMs;
         private static int _lastProjRefresh;
         private static int _lastScanMs;
+        private static int _lastBossMontageLogMs;
+        private static bool _skillDescLogged;
+        private static bool _unitDebugLogged;
+        private static bool _selectRangeDebugLogged;
+        private static int _skillRingSeq;
+        private static MethodInfo _skillEffectDescMethod;
+        private static bool _skillEffectDescMethodSearched;
+        private static bool _skillBaseTargetSearched;
+        private static FieldInfo _effectBaseTargetFuncsField;
+        private static MethodInfo _effectGetTargetMethod;
+        private static readonly HashSet<string> _skillRangeUnsupported = new HashSet<string>();
+        private static readonly HashSet<int> _skillDescMissing = new HashSet<int>();
+        private static readonly Dictionary<string, int> _skillRingSeen = new Dictionary<string, int>();
         private static int _lastHpCheck;
         private static float _lastPlayerHp = -1f;
         private static string _lastPlayerName;
@@ -207,6 +231,10 @@ namespace BMWShapeBridge
         private static int _projectileReclassLogged;
         private static int _customShapeLogged;
         private static int _noDmgBulletLogged;
+        private static int _markerSkipLogged;
+        private static int _lysNoEffectSkipLogged;
+        private static int _skillAreaLogged;
+        private static int _skillAreaAnyLogged;
         private static bool _projectileVisibilityDirty;
         private static bool _widgetLimitLogged;
         // ---- v1.7.1 热键音效（Lua 写控制文件，C# 播放 WAV）----
@@ -762,7 +790,8 @@ namespace BMWShapeBridge
         }
 
         /// <summary>
-        /// v1.8.8：只在非 1x 时打 PERF，记录真实帧间隔；用于判断降速时是不是画面帧率/节拍在抖。
+        /// v1.8.8：记录真实帧间隔；非 1x 时总是记录，1x 时仅在 monitor.on 时记录，
+        /// 用于同时判断降速/加速以及正常 1x 小黄龙等场景的帧率抖动。
         /// 不走被钩住的 QueryPerformanceCounter，直接调用 ntdll 原始接口。
         /// </summary>
         private static void TrackPerf()
@@ -771,7 +800,7 @@ namespace BMWShapeBridge
             try
             {
                 bool slow = Math.Abs(_globalSpeed - 1f) > 0.0001f;
-                if (!slow)
+                if (!slow && !_monitorEnabled)
                 {
                     _perfSpeed = 1f;
                     _perfLastCounter = 0;
@@ -1560,10 +1589,15 @@ namespace BMWShapeBridge
                     FVector cl = default(FVector);
                     FRotator cr = default(FRotator);
                     try { cl = rec.CheckComp.GetWorldLocation(); cr = rec.CheckComp.GetWorldRotation(); } catch { }
+                    FVector cs = new FVector { mX = 1f, mY = 1f, mZ = 1f };
+                    try { cs = rec.CheckComp.GetWorldScale(); } catch { }
                     Log("PSTATE proj " + ShortName(rec.Name) +
                         " comp=" + ShortName(objname_safe(rec.CheckComp)) +
                         " loc=" + Fmt(cl) +
                         " rot=" + (int)cr.mPitch + "," + (int)cr.mYaw + "," + (int)cr.mRoll +
+                        " ws=" + cs.mX.ToString("F2", CultureInfo.InvariantCulture) + "," +
+                        cs.mY.ToString("F2", CultureInfo.InvariantCulture) + "," +
+                        cs.mZ.ToString("F2", CultureInfo.InvariantCulture) +
                         " age=" + ((Environment.TickCount - rec.BornMs)));
                     if (++n >= 8) break;
                 }
@@ -1674,8 +1708,17 @@ namespace BMWShapeBridge
                     catch { RemoveAt(i); continue; }
                     if (b.LocalComp)
                     {
-                        FVector ra = RotateByRot(rot, b.OffA);
-                        FVector rb = RotateByRot(rot, b.OffB);
+                        FVector oa = b.OffA;
+                        FVector ob = b.OffB;
+                        if (b.ScaleLocal)
+                        {
+                            FVector s = new FVector { mX = 1f, mY = 1f, mZ = 1f };
+                            try { s = b.Comp.GetWorldScale(); } catch { }
+                            oa = new FVector { mX = oa.mX * s.mX, mY = oa.mY * s.mY, mZ = oa.mZ * s.mZ };
+                            ob = new FVector { mX = ob.mX * s.mX, mY = ob.mY * s.mY, mZ = ob.mZ * s.mZ };
+                        }
+                        FVector ra = RotateByRot(rot, oa);
+                        FVector rb = RotateByRot(rot, ob);
                         pa = new FVector { mX = c.mX + ra.mX, mY = c.mY + ra.mY, mZ = c.mZ + ra.mZ };
                         pb = new FVector { mX = c.mX + rb.mX, mY = c.mY + rb.mY, mZ = c.mZ + rb.mZ };
                     }
@@ -1712,8 +1755,8 @@ namespace BMWShapeBridge
                 }
 
                 float age = (float)(_animMs - b.BornMs);
-                float expand = 22f;
-                float decay = 130f;
+                float expand = b.GrowMs > 0 ? (float)b.GrowMs : 22f;
+                float decay = b.FadeMs > 0 ? (float)b.FadeMs : 130f;
                 float w;
                 if (age <= expand)
                 {
@@ -1813,6 +1856,11 @@ namespace BMWShapeBridge
                 string[] parts = line.Split('\t');
                 if (parts.Length < 2) return;
                 string kind = parts[0];
+                if (kind == "skilltrigger")
+                {
+                    HandleSkillTrigger(parts);
+                    return;
+                }
                 string name = parts[1];
                 string addr = parts.Length > 2 ? parts[2] : "0";
                 string owner = parts.Length > 3 ? parts[3] : "?";
@@ -1905,6 +1953,11 @@ namespace BMWShapeBridge
                     AddBans(kind, name, addr, owner, meshName, worldName, worldAddr, meshAddr, dur, ownerAddr);
                     return;
                 }
+                if (kind == "skillarea")
+                {
+                    HandleSkillArea(name, addr, owner, worldName, worldAddr, dur, ownerAddr);
+                    return;
+                }
                 if (kind == "scan")
                 {
                     ScanProjectiles();
@@ -1969,10 +2022,28 @@ namespace BMWShapeBridge
                 if (sweep == null) { Log("NOT FOUND sweep " + fullName); return; }
                 try
                 {
+                    string effectDiag = "";
+                    if (_monitorEnabled)
+                    {
+                        effectDiag = " effects=" + FormatIntArray(sweep.EffectIDList) +
+                            " scene=" + FormatIntArray(sweep.EffectIDListForSceneItem) +
+                            " before=" + CountArrayMember(sweep, "EffectsWithCondition_Before") +
+                            " after=" + CountArrayMember(sweep, "EffectsWithCondition_After") +
+                            " abn=" + CountArrayMember(sweep, "AbnormalStateEffectList");
+                    }
                     Log("FILTER " + ShortName(fullName) + " group=" + sweep.SweepCheckGroupID +
-                        " filter=" + (int)sweep.HitCheckConf.ResultFilterType);
+                        " filter=" + (int)sweep.HitCheckConf.ResultFilterType + effectDiag);
                 }
                 catch { }
+                if (IsLysDragonOwner(owner) && IsEffectlessSweep(sweep))
+                {
+                    if (_lysNoEffectSkipLogged < 80)
+                    {
+                        _lysNoEffectSkipLogged++;
+                        Log("SKIP LYS-NOEFFECT " + ShortName(fullName));
+                    }
+                    return;
+                }
                 int weaponIndex = -1;
                 try { weaponIndex = sweep.WeaponIndex; } catch { }
                 USkeletalMeshComponent weaponMesh = ResolveWeaponMesh(ownerActor, weaponIndex);
@@ -2773,25 +2844,38 @@ namespace BMWShapeBridge
         }
 
         private static void AddCompLine(string key, USceneComponent comp, FVector offA, FVector offB,
-                                         UWorld world, bool warning, int dur, float thick, bool never, bool local)
+                                         UWorld world, bool warning, int dur, float thick, bool never, bool local,
+                                         bool scaleLocal = false)
         {
             FVector c;
             FRotator rot = default(FRotator);
+            FVector scale = new FVector { mX = 1f, mY = 1f, mZ = 1f };
             try
             {
                 c = comp.GetWorldLocation();
                 if (local) rot = comp.GetWorldRotation();
+                if (local && scaleLocal) scale = comp.GetWorldScale();
             }
             catch { return; }
-            FVector a = local ? RotateByRot(rot, offA) : offA;
-            FVector b = local ? RotateByRot(rot, offB) : offB;
+            FVector oa = (local && scaleLocal)
+                ? new FVector { mX = offA.mX * scale.mX, mY = offA.mY * scale.mY, mZ = offA.mZ * scale.mZ }
+                : offA;
+            FVector ob = (local && scaleLocal)
+                ? new FVector { mX = offB.mX * scale.mX, mY = offB.mY * scale.mY, mZ = offB.mZ * scale.mZ }
+                : offB;
+            FVector a = local ? RotateByRot(rot, oa) : oa;
+            FVector b = local ? RotateByRot(rot, ob) : ob;
             FVector pa = new FVector { mX = c.mX + a.mX, mY = c.mY + a.mY, mZ = c.mZ + a.mZ };
             FVector pb = new FVector { mX = c.mX + b.mX, mY = c.mY + b.mY, mZ = c.mZ + b.mZ };
             AddLinePair(key, pa, pb, world, warning, dur, thick, null, default(FName), offA, offB, comp, true, never);
             if (local && Bindings.Count > 0)
             {
                 Binding last = Bindings[Bindings.Count - 1];
-                if (last != null && last.Key == key) last.LocalComp = true;
+                if (last != null && last.Key == key)
+                {
+                    last.LocalComp = true;
+                    last.ScaleLocal = scaleLocal;
+                }
             }
         }
 
@@ -2814,7 +2898,8 @@ namespace BMWShapeBridge
 
         private static void AddLinePair(string key, FVector pa, FVector pb, UWorld world, bool warning, int dur, float thick,
                                          USkeletalMeshComponent mesh, FName socket, FVector offA, FVector offB,
-                                         USceneComponent comp, bool useComp, bool never)
+                                         USceneComponent comp, bool useComp, bool never, int tailMs = 150,
+                                         int growMs = 0, int fadeMs = 0)
         {
             if (world == null) return;
             if (warning && !_showWarn)
@@ -2910,8 +2995,10 @@ namespace BMWShapeBridge
             b.Key = key;
             b.Warning = warning;
             b.Thickness = thick;
+            b.GrowMs = growMs;
+            b.FadeMs = fadeMs;
             b.BornMs = _animMs;
-            b.ExpireMs = never ? 0 : _animMs + dur + 150;
+            b.ExpireMs = never ? 0 : _animMs + dur + tailMs;
             b.NeverExpire = never;
             b.LastSeen = Environment.TickCount;
             if (mesh != null)
@@ -2938,6 +3025,321 @@ namespace BMWShapeBridge
             Bindings.Add(b);
             _bindingCount = Bindings.Count;
             _wantUpdates = true;
+        }
+
+        // BAN_GSTriggerEffect + FUStSkillEffectDesc are used by every unit, not
+        // just LYS. Query the game DB for the actual EffectID instead of keeping
+        // an ID/name whitelist. SkillDamage is a one-shot effect: there is no
+        // ongoing damage volume, so the visible ring is only a short readout.
+        private static Type FindLoadedType(string fullName)
+        {
+            try
+            {
+                foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type t = a.GetType(fullName);
+                    if (t != null) return t;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static MethodInfo FindSkillEffectDescMethod()
+        {
+            if (_skillEffectDescMethodSearched) return _skillEffectDescMethod;
+            _skillEffectDescMethodSearched = true;
+            try
+            {
+                Type dbType = BGUFunctionLibraryCS_BgwType();
+                if (dbType == null) return null;
+                foreach (MethodInfo mi in dbType.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                {
+                    if (mi.Name != "GetSkillEffectDesc") continue;
+                    ParameterInfo[] ps = mi.GetParameters();
+                    if (ps.Length == 2 && ps[0].ParameterType == typeof(int) &&
+                        ps[1].ParameterType == typeof(AActor))
+                    {
+                        _skillEffectDescMethod = mi;
+                        break;
+                    }
+                }
+            }
+            catch { }
+            return _skillEffectDescMethod;
+        }
+
+        private static void EnsureSkillBaseTargetReflection()
+        {
+            if (_skillBaseTargetSearched) return;
+            _skillBaseTargetSearched = true;
+            try
+            {
+                Type t = FindLoadedType("b1.BGU_B1TargetFuncs");
+                if (t != null)
+                {
+                    _effectBaseTargetFuncsField = t.GetField("EffectBaseTargetFuncs",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                }
+                Type trig = FindLoadedType("b1.BAN_GSTriggerEffect");
+                if (trig != null)
+                {
+                    foreach (MethodInfo mi in trig.GetMethods(
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                    {
+                        if (mi.Name == "GetEffectTarget" && mi.GetParameters().Length == 2)
+                        {
+                            _effectGetTargetMethod = mi;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static AActor ResolveEffectInnerTarget(ABGUCharacter owner, int targetType)
+        {
+            if (targetType == 0) return null;
+            EnsureSkillBaseTargetReflection();
+            if (_effectGetTargetMethod == null) return null;
+            try
+            {
+                ParameterInfo[] ps = _effectGetTargetMethod.GetParameters();
+                if (ps.Length != 2) return null;
+                object tv = Enum.ToObject(ps[1].ParameterType, targetType);
+                return _effectGetTargetMethod.Invoke(null, new object[] { owner, tv }) as AActor;
+            }
+            catch { return null; }
+        }
+
+        private static AActor ResolveEffectBaseTarget(ABGUCharacter owner, int targetType, int targetBase)
+        {
+            if (targetBase == 0) return owner;
+            EnsureSkillBaseTargetReflection();
+            AActor inner = ResolveEffectInnerTarget(owner, targetType);
+            try
+            {
+                if (_effectBaseTargetFuncsField != null)
+                {
+                    Array funcs = _effectBaseTargetFuncsField.GetValue(null) as Array;
+                    if (funcs != null && targetBase >= 0 && targetBase < funcs.Length)
+                    {
+                        Delegate fn = funcs.GetValue(targetBase) as Delegate;
+                        if (fn != null)
+                        {
+                            object[] args = new object[] { owner, inner, default(FVector), default(FVector) };
+                            object result = fn.DynamicInvoke(args);
+                            AActor a = result as AActor;
+                            if (a != null) return a;
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (targetBase == 1) return inner;
+            return null;
+        }
+
+        private static List<int> ReadIntList(object value)
+        {
+            List<int> list = new List<int>();
+            if (value == null) return list;
+            IEnumerable en = value as IEnumerable;
+            if (en == null) return list;
+            foreach (object x in en)
+            {
+                try { list.Add(Convert.ToInt32(x)); } catch { }
+            }
+            return list;
+        }
+
+        private static bool SkillRingAlreadyDrawn(string geometry)
+        {
+            int now = Environment.TickCount;
+            int last;
+            if (_skillRingSeen.TryGetValue(geometry, out last) && now - last < 80) return true;
+            _skillRingSeen[geometry] = now;
+            if (_skillRingSeen.Count > 512)
+            {
+                List<string> stale = new List<string>();
+                foreach (KeyValuePair<string, int> kv in _skillRingSeen)
+                {
+                    if (now - kv.Value > 2000) stale.Add(kv.Key);
+                }
+                for (int i = 0; i < stale.Count; i++) _skillRingSeen.Remove(stale[i]);
+            }
+            return false;
+        }
+
+        private static void AddSkillRing(UWorld world, FVector center, float radius,
+                                         float startDeg, float endDeg, string keyBase,
+                                         int dur, int tailMs)
+        {
+            if (world == null || radius <= 0f) return;
+            bool full = Math.Abs(endDeg - startDeg) >= 359.0f;
+            float sweep = full ? 360f : (endDeg - startDeg);
+            int segments = full ? 32 : Math.Max(4, (int)Math.Ceiling(32.0 * sweep / 360.0));
+            float baseDeg = full ? 0f : startDeg;
+            for (int i = 0; i < segments; i++)
+            {
+                double a0 = (baseDeg + sweep * i / segments) * Math.PI / 180.0;
+                double a1 = (baseDeg + sweep * (i + 1) / segments) * Math.PI / 180.0;
+                FVector pa = new FVector
+                {
+                    mX = center.mX + (float)(Math.Cos(a0) * radius),
+                    mY = center.mY + (float)(Math.Sin(a0) * radius),
+                    mZ = center.mZ
+                };
+                FVector pb = new FVector
+                {
+                    mX = center.mX + (float)(Math.Cos(a1) * radius),
+                    mY = center.mY + (float)(Math.Sin(a1) * radius),
+                    mZ = center.mZ
+                };
+                AddLinePair(keyBase + ":" + i, pa, pb, world, false, dur, 1.15f,
+                    null, default(FName), default(FVector), default(FVector), null, false, false,
+                    tailMs, SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+            }
+        }
+
+        private static void AddSkillRadial(UWorld world, FVector center, float angleDeg,
+                                           float inner, float outer, string keyBase,
+                                           int dur, int tailMs)
+        {
+            if (world == null || outer <= inner) return;
+            double a = angleDeg * Math.PI / 180.0;
+            float c = (float)Math.Cos(a);
+            float s = (float)Math.Sin(a);
+            FVector pa = new FVector { mX = center.mX + c * inner, mY = center.mY + s * inner, mZ = center.mZ };
+            FVector pb = new FVector { mX = center.mX + c * outer, mY = center.mY + s * outer, mZ = center.mZ };
+            AddLinePair(keyBase, pa, pb, world, false, dur, 1.15f,
+                null, default(FName), default(FVector), default(FVector), null, false, false,
+                tailMs, SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+        }
+
+        private static void AddSkillRingDedup(UWorld world, FVector center, float radius,
+                                              string keyBase, string ownerAddr)
+        {
+            string geo = ownerAddr + "|" +
+                ((int)Math.Round(center.mX)).ToString(CultureInfo.InvariantCulture) + "|" +
+                ((int)Math.Round(center.mY)).ToString(CultureInfo.InvariantCulture) + "|" +
+                ((int)Math.Round(center.mZ)).ToString(CultureInfo.InvariantCulture) + "|" +
+                ((int)Math.Round(radius)).ToString(CultureInfo.InvariantCulture);
+            if (SkillRingAlreadyDrawn(geo)) return;
+            AddSkillRing(world, center, radius, 0f, 360f, keyBase, SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+        }
+
+        private static void HandleSkillTrigger(string[] parts)
+        {
+            if (parts.Length < 5 || _worldLoading) return;
+            int eid = 0;
+            int targetType = 0;
+            if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out eid)) return;
+            int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out targetType);
+            string ownerAddr = parts[3];
+            string ownerName = parts.Length > 4 ? parts[4] : "?";
+            string worldAddr = parts.Length > 5 ? parts[5] : "0";
+            string worldName = parts.Length > 6 ? parts[6] : "?";
+            if (eid == 0) return;
+
+            UWorld world = FindWorld(worldName, worldAddr);
+            if (world == null) world = _lastWorld;
+            if (world != null) _lastWorld = world;
+            if (world == null) return;
+
+            AActor ownerActor = ResolveOwnerActor(ownerAddr, ownerName);
+            ABGUCharacter owner = ownerActor as ABGUCharacter;
+            if (owner == null) return;
+            MethodInfo getDesc = FindSkillEffectDescMethod();
+            if (getDesc == null) return;
+            object desc = null;
+            try { desc = getDesc.Invoke(null, new object[] { eid, owner }); } catch { }
+            if (desc == null)
+            {
+                if (_skillDescMissing.Add(eid))
+                    Log("SKILLDESC MISSING eid=" + eid + " owner=" + ShortName(objname_safe(owner)));
+                return;
+            }
+            Type dtype = desc.GetType();
+            object etObj = GetField(dtype, desc, "EffectType");
+            string effectType = etObj != null ? etObj.ToString() : "";
+            if (effectType != "SkillDamage") return;
+            object range = GetField(dtype, desc, "Range");
+            if (range == null) return;
+            Type rtype = range.GetType();
+            object rtObj = GetField(rtype, range, "RangeType");
+            object ctObj = GetField(rtype, range, "RangeCenterType");
+            string rangeType = rtObj != null ? rtObj.ToString() : "";
+            string centerType = ctObj != null ? ctObj.ToString() : "";
+            List<int> rp = ReadIntList(GetField(rtype, range, "RangeParam"));
+            int targetBase = -1;
+            try { targetBase = Convert.ToInt32(GetField(dtype, desc, "TargetBase")); } catch { }
+            if (targetBase < 0) return;
+            float inner = 0f;
+            float outer = 0f;
+            int halfAngle = 180;
+            if (rangeType == "AnnularSector")
+            {
+                if (rp.Count < 3) return;
+                inner = Math.Min(rp[0], rp[1]);
+                outer = Math.Max(rp[0], rp[1]);
+                halfAngle = Math.Abs(rp[2]);
+            }
+            else if (rangeType == "Circle")
+            {
+                if (rp.Count < 1) return;
+                outer = Math.Abs(rp[0]);
+                halfAngle = 180;
+            }
+            else
+            {
+                string key = "skillrange:" + rangeType;
+                if (_skillRangeUnsupported.Add(key))
+                    Log("SKILLRANGE unsupported type=" + rangeType + " eid=" + eid);
+                return;
+            }
+            if (outer <= 0f) return;
+
+            AActor baseTarget = ResolveEffectBaseTarget(owner, targetType, targetBase);
+            if (baseTarget == null) return;
+            FVector center;
+            FVector forward;
+            try
+            {
+                center = centerType == "HitPosition" ? owner.GetActorLocation() : baseTarget.GetActorLocation();
+                forward = baseTarget.GetActorForwardVector();
+            }
+            catch { return; }
+
+            int seq = ++_skillRingSeq;
+            string kb = "skill:" + eid.ToString(CultureInfo.InvariantCulture) + ":" +
+                seq.ToString(CultureInfo.InvariantCulture) + ":" + targetBase.ToString(CultureInfo.InvariantCulture);
+            float yawDeg = (float)(Math.Atan2(forward.mY, forward.mX) * 180.0 / Math.PI);
+            if (halfAngle >= 180)
+            {
+                if (inner > 0f) AddSkillRingDedup(world, center, inner, kb + ":in", ownerAddr);
+                AddSkillRingDedup(world, center, outer, kb + ":out", ownerAddr);
+            }
+            else
+            {
+                if (inner > 0f)
+                    AddSkillRing(world, center, inner, yawDeg - halfAngle, yawDeg + halfAngle,
+                        kb + ":in", SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+                AddSkillRing(world, center, outer, yawDeg - halfAngle, yawDeg + halfAngle,
+                    kb + ":out", SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+                AddSkillRadial(world, center, yawDeg - halfAngle, inner, outer,
+                    kb + ":left", SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+                AddSkillRadial(world, center, yawDeg + halfAngle, inner, outer,
+                    kb + ":right", SKILL_HIT_GROW_MS, SKILL_HIT_FADE_MS);
+            }
+            Log("SKILLTRIGGER eid=" + eid + " owner=" + ShortName(objname_safe(owner)) +
+                " range=" + rangeType + " base=" + targetBase +
+                " centerType=" + centerType +
+                " inner=" + ((int)inner).ToString(CultureInfo.InvariantCulture) +
+                " outer=" + ((int)outer).ToString(CultureInfo.InvariantCulture) +
+                " angle=" + halfAngle.ToString(CultureInfo.InvariantCulture) +
+                " loc=" + Fmt(center));
         }
 
         private static void AddBody(string key, string owner, string ownerAddr, string worldName, string worldAddr, int dur)
@@ -2989,6 +3391,95 @@ namespace BMWShapeBridge
                     FVector p0 = RingPoint(plane, radius, a0);
                     FVector p1 = RingPoint(plane, radius, a1);
                     AddCompLine(key, comp, AddVec(p0, offset), AddVec(p1, offset), world, warning, dur, thick, never, true);
+                }
+            }
+        }
+
+        // /Engine/BasicShapes/Cylinder 的真实碰撞体是圆柱，不是 AABB 方盒。
+        // 局部 half-extent 对 Cylinder 来说：XY=半径，Z=半高；再由 CheckComp 世界缩放实时扩张。
+        private static void AddCompCylinder(string key, USceneComponent comp, FVector extent, FVector offset,
+                                            UWorld world, bool warning, int dur, float thick, bool never, bool scaleLocal)
+        {
+            if (comp == null) return;
+            float rx = (float)Math.Abs(extent.mX);
+            float ry = (float)Math.Abs(extent.mY);
+            float hz = (float)Math.Abs(extent.mZ);
+            if (rx <= 0.01f || ry <= 0.01f) return;
+            // 偏平冲击波只画上层那一个环。薄圆柱上下两环半径相同、
+            // 高度只差 2*hz，画两环只会把同一个波重复一遍。
+            bool flat = hz <= Math.Min(rx, ry) * FLAT_CYLINDER_HEIGHT_RATIO;
+            int firstLevel = flat ? 1 : -1;
+            for (int level = firstLevel; level <= 1; level += 2)
+            {
+                float z = level * hz;
+                for (int i = 0; i < CYLINDER_SEGMENTS; i++)
+                {
+                    double a0 = Math.PI * 2.0 * i / CYLINDER_SEGMENTS;
+                    double a1 = Math.PI * 2.0 * (i + 1) / CYLINDER_SEGMENTS;
+                    FVector p0 = new FVector
+                    {
+                        mX = (float)Math.Cos(a0) * rx,
+                        mY = (float)Math.Sin(a0) * ry,
+                        mZ = z
+                    };
+                    FVector p1 = new FVector
+                    {
+                        mX = (float)Math.Cos(a1) * rx,
+                        mY = (float)Math.Sin(a1) * ry,
+                        mZ = z
+                    };
+                    AddCompLine(key, comp, AddVec(p0, offset), AddVec(p1, offset),
+                        world, warning, dur, thick, never, true, scaleLocal);
+                }
+            }
+            if (!flat)
+            {
+                for (int k = 0; k < 4; k++)
+                {
+                    double a = Math.PI * 0.5 * k;
+                    float x = (float)Math.Cos(a) * rx;
+                    float y = (float)Math.Sin(a) * ry;
+                    FVector pb = new FVector { mX = x, mY = y, mZ = -hz };
+                    FVector pt = new FVector { mX = x, mY = y, mZ = hz };
+                    AddCompLine(key, comp, AddVec(pb, offset), AddVec(pt, offset),
+                        world, warning, dur, thick, never, true, scaleLocal);
+                }
+            }
+        }
+
+        // /Engine/BasicShapes/Sphere 的真实碰撞体是球/椭球（按世界缩放）。
+        private static void AddCompEllipsoid(string key, USceneComponent comp, FVector extent, FVector offset,
+                                             UWorld world, bool warning, int dur, float thick, bool never, bool scaleLocal)
+        {
+            if (comp == null) return;
+            float rx = (float)Math.Abs(extent.mX);
+            float ry = (float)Math.Abs(extent.mY);
+            float rz = (float)Math.Abs(extent.mZ);
+            if (rx <= 0.01f || ry <= 0.01f || rz <= 0.01f) return;
+            for (int plane = 0; plane < 3; plane++)
+            {
+                for (int i = 0; i < SPHERE_SEGMENTS; i++)
+                {
+                    double a0 = Math.PI * 2.0 * i / SPHERE_SEGMENTS;
+                    double a1 = Math.PI * 2.0 * (i + 1) / SPHERE_SEGMENTS;
+                    FVector p0, p1;
+                    if (plane == 0)
+                    {
+                        p0 = new FVector { mX = (float)Math.Cos(a0) * rx, mY = (float)Math.Sin(a0) * ry, mZ = 0 };
+                        p1 = new FVector { mX = (float)Math.Cos(a1) * rx, mY = (float)Math.Sin(a1) * ry, mZ = 0 };
+                    }
+                    else if (plane == 1)
+                    {
+                        p0 = new FVector { mX = (float)Math.Cos(a0) * rx, mY = 0, mZ = (float)Math.Sin(a0) * rz };
+                        p1 = new FVector { mX = (float)Math.Cos(a1) * rx, mY = 0, mZ = (float)Math.Sin(a1) * rz };
+                    }
+                    else
+                    {
+                        p0 = new FVector { mX = 0, mY = (float)Math.Cos(a0) * ry, mZ = (float)Math.Sin(a0) * rz };
+                        p1 = new FVector { mX = 0, mY = (float)Math.Cos(a1) * ry, mZ = (float)Math.Sin(a1) * rz };
+                    }
+                    AddCompLine(key, comp, AddVec(p0, offset), AddVec(p1, offset),
+                        world, warning, dur, thick, never, true, scaleLocal);
                 }
             }
         }
@@ -3061,6 +3552,180 @@ namespace BMWShapeBridge
             }
         }
 
+        private static float GetFloatMember(object obj, string name)
+        {
+            try
+            {
+                object v = GetMember(obj, name);
+                if (v == null) return 0f;
+                return Convert.ToSingle(v, CultureInfo.InvariantCulture);
+            }
+            catch { return 0f; }
+        }
+
+        private static FVector GetVectorMember(object obj, string name)
+        {
+            try
+            {
+                object v = GetMember(obj, name);
+                if (v is FVector) return (FVector)v;
+            }
+            catch { }
+            return default(FVector);
+        }
+
+        private static bool IsChuiLongBossOwner(string owner)
+        {
+            return !string.IsNullOrEmpty(owner) &&
+                owner.IndexOf("Unit_LYS_ChuiLong", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // 小骊龙「双锤互击」的雷电 AOE 不在 BANS_GSSweepCheck 里；游戏用
+        // BANS_GSAISkillFeature 生成 Rect/Sector 技能区域。这里是该通知的可视化入口。
+        private static void HandleSkillArea(string fullName, string addr, string owner, string worldName,
+                                            string worldAddr, int dur, string ownerAddr)
+        {
+            if (IsPlayerName(owner)) return;
+            if (!IsChuiLongBossOwner(owner))
+            {
+                if (_monitorEnabled && _skillAreaAnyLogged < 40)
+                {
+                    _skillAreaAnyLogged++;
+                    Log("SKILLAREA other " + ShortName(fullName) + " owner=" + ShortName(owner));
+                }
+                return;
+            }
+
+            UObject sk = FindObjectSmart(addr, fullName);
+            if (sk == null)
+            {
+                if (_skillAreaLogged < 20)
+                {
+                    _skillAreaLogged++;
+                    Log("SKILLAREA notfound " + ShortName(fullName));
+                }
+                return;
+            }
+
+            object rp = GetMember(sk, "RectParam");
+            object sp = GetMember(sk, "SectorParam");
+            float rw = GetFloatMember(rp, "Width");
+            float rh = GetFloatMember(rp, "Height");
+            float rra = GetFloatMember(rp, "RotateAngle");
+            float ryaw = GetFloatMember(rp, "Yaw");
+            float smin = GetFloatMember(sp, "MinR");
+            float smax = GetFloatMember(sp, "MaxR");
+            float sl = GetFloatMember(sp, "LeftAngle");
+            float sr = GetFloatMember(sp, "RightAngle");
+            FVector notifyDir = GetVectorMember(sp, "BaseDir");
+
+            AActor ownerActor = ResolveOwnerActor(ownerAddr, owner);
+            if (ownerActor == null)
+            {
+                if (_skillAreaLogged < 20)
+                {
+                    _skillAreaLogged++;
+                    Log("SKILLAREA owner-notfound " + ShortName(fullName) + " owner=" + ShortName(owner));
+                }
+                return;
+            }
+            FVector baseLoc = default(FVector);
+            FRotator ownerRot = default(FRotator);
+            if (ownerActor != null)
+            {
+                try { baseLoc = ownerActor.GetActorLocation(); } catch { }
+                try { ownerRot = ownerActor.GetActorRotation(); } catch { }
+            }
+            FVector forward = RotateByRot(ownerRot, new FVector { mX = 1f, mY = 0f, mZ = 0f });
+            if (Math.Abs(forward.mX) < 0.0001f && Math.Abs(forward.mY) < 0.0001f && Math.Abs(forward.mZ) < 0.0001f)
+                forward = notifyDir;
+
+            if (_skillAreaLogged < 60)
+            {
+                _skillAreaLogged++;
+                Log("SKILLAREA " + ShortName(fullName) +
+                    " owner=" + ShortName(owner) +
+                    " dur=" + dur +
+                    " rect=" + rw.ToString("0.#", CultureInfo.InvariantCulture) + "x" + rh.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " ra=" + rra.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " yaw=" + ryaw.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " sector=r" + smin.ToString("0.#", CultureInfo.InvariantCulture) + ".." + smax.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " a" + sl.ToString("0.#", CultureInfo.InvariantCulture) + ".." + sr.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " base=" + Fmt(baseLoc) +
+                    " fwd=" + Fmt(forward));
+            }
+
+            UWorld world = FindWorld(worldName, worldAddr);
+            if (world == null) world = _lastWorld;
+            if (world == null) return;
+            _lastWorld = world;
+            int life = dur > 0 ? dur : 1000;
+            string key = "skill:" + fullName;
+            if (rh > 0f && rw > 0f)
+                AddSkillAreaRect(key, baseLoc, (float)ownerRot.mYaw + rra, rw, rh, world, life);
+            if (smin >= 0f && smax > smin && sr > sl)
+                AddSkillAreaSector(key, baseLoc, forward, smin, smax, sl, sr, world, life);
+        }
+
+        private static void AddSkillAreaRect(string key, FVector baseLoc, float yawDeg, float width, float height,
+                                             UWorld world, int dur)
+        {
+            float rad = yawDeg * (float)Math.PI / 180f;
+            float c = (float)Math.Cos(rad), s = (float)Math.Sin(rad);
+            float hw = width * 0.5f;
+            FVector[] p = new FVector[4];
+            p[0] = new FVector { mX = 0f, mY = -hw, mZ = 0f };
+            p[1] = new FVector { mX = height, mY = -hw, mZ = 0f };
+            p[2] = new FVector { mX = height, mY = hw, mZ = 0f };
+            p[3] = new FVector { mX = 0f, mY = hw, mZ = 0f };
+            for (int i = 0; i < 4; i++)
+            {
+                FVector a = RotateXY(p[i], c, s);
+                FVector b = RotateXY(p[(i + 1) & 3], c, s);
+                AddWorldLine(key, AddVec(baseLoc, a), AddVec(baseLoc, b), world, false, dur, 2.2f, false);
+            }
+        }
+
+        private static void AddSkillAreaSector(string key, FVector baseLoc, FVector forward, float minR, float maxR,
+                                               float leftDeg, float rightDeg, UWorld world, int dur)
+        {
+            float baseYaw = (float)(Math.Atan2(forward.mY, forward.mX) * 180.0 / Math.PI);
+            bool full = (rightDeg - leftDeg) >= 359.0f;
+            int segments = full ? 24 : Math.Max(6, (int)Math.Ceiling((rightDeg - leftDeg) / 360f * 24f));
+            AddSkillAreaArc(key, baseLoc, maxR, baseYaw, leftDeg, rightDeg, full, segments, world, dur);
+            if (minR > 0.01f)
+                AddSkillAreaArc(key, baseLoc, minR, baseYaw, leftDeg, rightDeg, full, segments, world, dur);
+            if (!full)
+            {
+                FVector a0 = AddVec(baseLoc, RingPoint(0, minR, (baseYaw + leftDeg) * (float)Math.PI / 180f));
+                FVector a1 = AddVec(baseLoc, RingPoint(0, maxR, (baseYaw + leftDeg) * (float)Math.PI / 180f));
+                FVector b0 = AddVec(baseLoc, RingPoint(0, minR, (baseYaw + rightDeg) * (float)Math.PI / 180f));
+                FVector b1 = AddVec(baseLoc, RingPoint(0, maxR, (baseYaw + rightDeg) * (float)Math.PI / 180f));
+                AddWorldLine(key, a0, a1, world, false, dur, 2.2f, false);
+                AddWorldLine(key, b0, b1, world, false, dur, 2.2f, false);
+            }
+        }
+
+        private static void AddSkillAreaArc(string key, FVector baseLoc, float radius, float baseYaw,
+                                            float leftDeg, float rightDeg, bool full, int segments,
+                                            UWorld world, int dur)
+        {
+            if (radius <= 0.01f) return;
+            for (int i = 0; i < segments; i++)
+            {
+                float a0 = full ? (360f * i / segments) : leftDeg + (rightDeg - leftDeg) * i / segments;
+                float a1 = full ? (360f * (i + 1) / segments) : leftDeg + (rightDeg - leftDeg) * (i + 1) / segments;
+                FVector p0 = AddVec(baseLoc, RingPoint(0, radius, (baseYaw + a0) * (float)Math.PI / 180f));
+                FVector p1 = AddVec(baseLoc, RingPoint(0, radius, (baseYaw + a1) * (float)Math.PI / 180f));
+                AddWorldLine(key, p0, p1, world, false, dur, 2.2f, false);
+            }
+        }
+
+        private static FVector RotateXY(FVector v, float c, float s)
+        {
+            return new FVector { mX = v.mX * c - v.mY * s, mY = v.mX * s + v.mY * c, mZ = v.mZ };
+        }
+
         private static void AddWorldBox(string key, FVector center, FVector extent, UWorld world, bool warning, int dur, float thick, bool never)
         {
             float hx = (float)Math.Abs(extent.mX);
@@ -3087,7 +3752,8 @@ namespace BMWShapeBridge
         }
 
         private static void AddCompBox(string key, USceneComponent comp, FVector extent, FVector offset,
-                                        UWorld world, bool warning, int dur, float thick, bool never)
+                                        UWorld world, bool warning, int dur, float thick, bool never,
+                                        bool scaleLocal = false)
         {
             if (comp == null) return;
             // v1.4：box 用“组件局部坐标 + 每帧按组件当前世界旋转”绘制。
@@ -3132,7 +3798,7 @@ namespace BMWShapeBridge
                 {0,4},{1,5},{2,6},{3,7}
             };
             for (int i = 0; i < edges.GetLength(0); i++)
-                AddCompLine(key, comp, c[edges[i, 0]], c[edges[i, 1]], world, warning, dur, thick, never, true);
+                AddCompLine(key, comp, c[edges[i, 0]], c[edges[i, 1]], world, warning, dur, thick, never, true, scaleLocal);
         }
 
         private static void AddCompCapsule(string key, USceneComponent comp, float radius, float half,
@@ -3258,6 +3924,100 @@ namespace BMWShapeBridge
             catch { }
         }
 
+        // Boss 专用的非伤害/辅助弹体：
+        //   小骊龙 slowmf_C（减速场）；
+        //   小黄龙 DianLiZi_C（电离子层，充能视觉场）；
+        //   白衣秀士 Bullet_07_C（50³ 攻击落点标记，dmgEffect=0）。
+        // 小骊龙的 DonutBullet_C / DonutBullet_Big_C 的 dmgEffect=1，是实际电圈伤害，
+        // 之前把它们当辅助标记过滤是错的，已经移除。
+        // 石猿 anshen/fire_Outer、皓斧 db、二郎神 axe_donut 这类“中心 50³ + 外圈波”
+        // 弹体不再按辅助标记过滤：它们的外圈伤害按 CheckComp 的世界缩放实时绘制。
+        // 它们有 bHasDmgEffect=1 或 warn=True，但不作为玩家伤害框显示；
+        // 只做精确类名匹配，不推广到其它 Boss 或通用 projectile。
+        private static bool IsKnownNonDamageProjectile(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.IndexOf("BP_lys_chuilong_01a_slowmf_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_LYS_Dage_DianLiZi_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_GYCY_BaiYi_03_Bullet_07_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // 只对已经确认属于“中心 50³ + 外圈扩散波”的几个 actor 使用 CheckComp 世界缩放。
+        // 其它 type=5 custom check（黄风大圣 Bullet_06、二郎神 laser、石猿 iceblast 等）
+        // 的 local bounds 本来就有各自含义，不能套用这套缩放，否则会凭空出现大方框。
+        private static bool UseWaveCheckWorldScale(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.IndexOf("BP_mgd_yuan_anshen_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_mgd_yuan_MengHuanPY_fire_Outer_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_hys_niumo_01_db_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_mgd_yangjian_01_axe_donut_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string FormatIntArray(TArrayReadWrite<int> arr)
+        {
+            try
+            {
+                if (arr == null) return "null";
+                List<int> list = arr.ToList();
+                if (list == null) return "null";
+                if (list.Count == 0) return "none";
+                StringBuilder sb = new StringBuilder();
+                int n = Math.Min(list.Count, 8);
+                for (int i = 0; i < n; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(list[i]);
+                }
+                if (list.Count > n) sb.Append("...");
+                return sb.ToString();
+            }
+            catch { return "?"; }
+        }
+
+        // 小骊龙 / 赤髯龙的部分 BANS_GSSweepCheck 是身体碰撞、位置或运动触发：
+        // 它们所有效果列表都为空，不造成玩家伤害，只是动画期间维持 sweep 状态。
+        // 只针对这两只 LYS 龙判断；其它 Boss/普通小怪逻辑不变。
+        private static bool IsLysDragonOwner(string owner)
+        {
+            if (string.IsNullOrEmpty(owner)) return false;
+            return owner.IndexOf("Unit_LYS_WuDuLong", StringComparison.OrdinalIgnoreCase) >= 0
+                || owner.IndexOf("Unit_LYS_ChuiLong", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static int CountArrayMember(object obj, string name)
+        {
+            try
+            {
+                object v = GetMember(obj, name);
+                if (v == null) return 0;
+                MethodInfo toList = v.GetType().GetMethod("ToList", Type.EmptyTypes);
+                if (toList != null)
+                {
+                    ICollection list = toList.Invoke(v, null) as ICollection;
+                    if (list != null) return list.Count;
+                }
+                IEnumerable en = v as IEnumerable;
+                if (en != null)
+                {
+                    int n = 0;
+                    foreach (object _ in en) n++;
+                    return n;
+                }
+                return -1;
+            }
+            catch { return -1; }
+        }
+
+        private static bool IsEffectlessSweep(BANS_GSSweepCheck sweep)
+        {
+            return CountArrayMember(sweep, "EffectIDList") == 0
+                && CountArrayMember(sweep, "EffectIDListForSceneItem") == 0
+                && CountArrayMember(sweep, "EffectsWithCondition_Before") == 0
+                && CountArrayMember(sweep, "EffectsWithCondition_After") == 0
+                && CountArrayMember(sweep, "AbnormalStateEffectList") == 0;
+        }
+
         private static void BuildProjectileShapes(ProjectileRec rec)
         {
             if (rec == null || rec.Built) return;
@@ -3265,6 +4025,22 @@ namespace BMWShapeBridge
             if (p == null) return;
             UWorld world = _lastWorld;
             if (world == null) return;
+            string customMeshName = "";
+
+            // 只跳过列在 IsKnownNonDamageProjectile 里的 Boss 专有辅助/标记弹体
+            // （小骊龙减速场、小黄龙电离子层、白衣秀士落点标记）；
+            // 不按 socket 或通用类名过滤，避免误伤普通小怪和其它招式。
+            // 小骊龙 DonutBullet 的 dmgEffect=1，是实际电圈伤害，不能当辅助标记过滤。
+            if (IsKnownNonDamageProjectile(rec.Name))
+            {
+                if (_markerSkipLogged < 40)
+                {
+                    _markerSkipLogged++;
+                    Log("SKIP utility projectile " + ShortName(rec.Name));
+                }
+                rec.Built = true;
+                return;
+            }
 
             BUS_ProjectileConfigInfoComp cfg = null;
             try { cfg = p.ProjectileConfigInfoComp; } catch { }
@@ -3456,6 +4232,12 @@ namespace BMWShapeBridge
                 try { custom = p.GetCustomCollisionComp(); } catch { }
                 if (custom != null)
                 {
+                    try
+                    {
+                        UStaticMesh sm = custom.StaticMesh;
+                        if (sm != null) customMeshName = sm.GetFullName(null);
+                    }
+                    catch { }
                     FVector bmin = default(FVector);
                     FVector bmax = default(FVector);
                     bool gotBounds = false;
@@ -3477,15 +4259,25 @@ namespace BMWShapeBridge
                     }
                     if (center != null && _customShapeLogged < 20)
                     {
+                        FVector ws = new FVector { mX = 1f, mY = 1f, mZ = 1f };
+                        try { ws = custom.GetWorldScale(); } catch { }
                         _customShapeLogged++;
                         Log("CUSTOM " + ShortName(rec.Name) +
                             " comp=" + ShortName(objname_safe(custom)) +
                             " e=" + extent.mX.ToString("F0", CultureInfo.InvariantCulture) + "," +
                             extent.mY.ToString("F0", CultureInfo.InvariantCulture) + "," +
-                            extent.mZ.ToString("F0", CultureInfo.InvariantCulture));
+                            extent.mZ.ToString("F0", CultureInfo.InvariantCulture) +
+                            " ws=" + ws.mX.ToString("F2", CultureInfo.InvariantCulture) + "," +
+                            ws.mY.ToString("F2", CultureInfo.InvariantCulture) + "," +
+                            ws.mZ.ToString("F2", CultureInfo.InvariantCulture));
                     }
                 }
             }
+            rec.CustomMesh = customMeshName;
+            rec.CustomIsCylinder = !string.IsNullOrEmpty(customMeshName) &&
+                customMeshName.IndexOf("BasicShapes/Cylinder", StringComparison.OrdinalIgnoreCase) >= 0;
+            rec.CustomIsSphere = !string.IsNullOrEmpty(customMeshName) &&
+                customMeshName.IndexOf("BasicShapes/Sphere", StringComparison.OrdinalIgnoreCase) >= 0;
             rec.CheckComp = center;
 
             if (rec.BuildAttempts == 0)
@@ -3515,6 +4307,8 @@ namespace BMWShapeBridge
                         " skipDupDmg=" + (skipDuplicateDamage ? 1 : 0));
                 }
                 if (shape == 2) LogProjectileComps(rec, p, comps);
+                if (customMeshName.Length > 0)
+                    Log("CHECKMESH " + ShortName(rec.Name) + " " + customMeshName);
             }
 
             // 魔法场的碰撞组件经常是 1~2cm 的占位球，直接用会用“看不见”。
@@ -3574,7 +4368,13 @@ namespace BMWShapeBridge
                 else if (shape == 2)
                 {
                     FVector we = new FVector { mX = Math.Abs(extent.mX) + extend, mY = Math.Abs(extent.mY) + extend, mZ = Math.Abs(extent.mZ) + extend };
-                    AddCompBox(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true);
+                    if (shapeType == 5 && rec.CustomIsSphere)
+                        AddCompEllipsoid(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true, true);
+                    else if (shapeType == 5 && rec.CustomIsCylinder)
+                        AddCompCylinder(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true, true);
+                    else
+                        AddCompBox(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true,
+                            shapeType == 5 && UseWaveCheckWorldScale(rec.Name));
                 }
                 else
                 {
@@ -3587,7 +4387,16 @@ namespace BMWShapeBridge
             if (!skipDuplicateDamage)
             {
                 if (shape == 1) AddCompSphere(rec.Key, center, radius, default(FVector), world, false, 800, 1.3f, true);
-                else if (shape == 2) AddCompBox(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true);
+                else if (shape == 2)
+                {
+                    if (shapeType == 5 && rec.CustomIsSphere)
+                        AddCompEllipsoid(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
+                    else if (shapeType == 5 && rec.CustomIsCylinder)
+                        AddCompCylinder(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
+                    else
+                        AddCompBox(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true,
+                            shapeType == 5 && UseWaveCheckWorldScale(rec.Name));
+                }
                 else
                 {
                     float h = 0f;
@@ -3871,6 +4680,224 @@ namespace BMWShapeBridge
             catch { }
         }
 
+        // The TriggerEffect debug path only handles Circle/Rect/etc.; AnnularSector
+        // is drawn inside SelectUnitsInAnnularSector when this global is enabled.
+        private static void SetSelectRangeDebug(bool on)
+        {
+            try
+            {
+                Type type = null;
+                foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    try
+                    {
+                        type = a.GetType("b1.SelectRangeDebugInfo");
+                        if (type != null) break;
+                    }
+                    catch { }
+                }
+                if (type == null) return;
+                PropertyInfo p = type.GetProperty("EnableDebugForSelectRange",
+                    BindingFlags.Public | BindingFlags.Static);
+                if (p == null) return;
+                p.SetValue(null, on, null);
+                if (on && !_selectRangeDebugLogged)
+                {
+                    _selectRangeDebugLogged = true;
+                    Log("SELECTRANGEDEBUG on");
+                }
+            }
+            catch { }
+        }
+
+        // Turn on the game's own skill-effect range debug draw for a boss.
+        // This is the same switch used by BUS_TriggerEffectCompSvr.DebugDrawLogic.
+        private static void EnableBossSkillEffectDebug(ABGUCharacter c)
+        {
+            try
+            {
+                Type util = null;
+                Type udType = null;
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    try
+                    {
+                        if (util == null) util = asm.GetType("b1.BGU_DataUtil");
+                        if (udType == null) udType = asm.GetType("b1.BUC_UnitDebugData");
+                    }
+                    catch { }
+                    if (util != null && udType != null) break;
+                }
+                if (util == null || udType == null) return;
+                foreach (MethodInfo mi in util.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                {
+                    if (mi.Name != "GetReadOnlyData" || !mi.IsGenericMethodDefinition) continue;
+                    ParameterInfo[] ps = mi.GetParameters();
+                    if (ps.Length != 1 || ps[0].ParameterType != typeof(AActor) ||
+                        mi.GetGenericArguments().Length != 1) continue;
+                    MethodInfo getter = mi.MakeGenericMethod(udType);
+                    object ud = getter.Invoke(null, new object[] { c });
+                    if (ud == null) return;
+                    PropertyInfo dp = udType.GetProperty("DrawSkillEffectArea",
+                        BindingFlags.Public | BindingFlags.Instance);
+                    if (dp != null) dp.SetValue(ud, true, null);
+                    if (!_unitDebugLogged)
+                    {
+                        _unitDebugLogged = true;
+                        Log("UNITDEBUG skillEffectArea=on char=" + ShortName(objname_safe(c)));
+                    }
+                    return;
+                }
+            }
+            catch { }
+        }
+
+        // Diagnostic only: reliably report the boss's current montage from C#,
+        // because Lua FindAllOf does not see the streamed BossRush actors.
+        private static void LogBossMontages()
+        {
+            int now = Environment.TickCount;
+            if (now - _lastBossMontageLogMs < 1000) return;
+            _lastBossMontageLogMs = now;
+            try
+            {
+                TObjectIterator<ABGUCharacter> it = UObject.GetObjects<ABGUCharacter>(
+                    EObjectFlags.NoFlags, true, EInternalObjectFlags.None);
+                foreach (ABGUCharacter c in it)
+                {
+                    if (c == null || c.IsPendingKill || IsPlayerActor(c)) continue;
+                    string cn = objname_safe(c);
+                    if (string.IsNullOrEmpty(cn) ||
+                        cn.IndexOf("ChuiLong", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    UAnimMontage m = null;
+                    try
+                    {
+                        ACharacter ac = c as ACharacter;
+                        if (ac != null) m = ac.GetCurrentMontage();
+                    }
+                    catch { }
+                    Log("BOSSMONT char=" + ShortName(cn) +
+                        " montage=" + (m != null ? ShortName(objname_safe(m)) : "none"));
+                }
+            }
+            catch (Exception e)
+            {
+                Log("BOSSMONT ERR " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static string SkillDescValue(object v)
+        {
+            if (v == null) return "null";
+            if (v is string) return (string)v;
+            Type vt = v.GetType();
+            if (vt.IsEnum) return v.ToString();
+            if (vt.FullName != null && vt.FullName == "BtlShare.FUStRange")
+            {
+                object rt = GetField(vt, v, "RangeType");
+                object rp = GetField(vt, v, "RangeParam");
+                return "{type=" + (rt == null ? "null" : rt.ToString()) +
+                    ",param=" + SkillDescValue(rp) + "}";
+            }
+            IEnumerable en = v as IEnumerable;
+            if (en != null)
+            {
+                StringBuilder esb = new StringBuilder();
+                esb.Append("[");
+                bool first = true;
+                foreach (object x in en)
+                {
+                    if (!first) esb.Append(",");
+                    first = false;
+                    esb.Append(x == null ? "null" : x.ToString());
+                }
+                esb.Append("]");
+                return esb.ToString();
+            }
+            try { return v.ToString(); } catch { return "?"; }
+        }
+
+        // Dump the SkillEffect descriptors used by LYS attack_08/09
+        // (BAN_GSTriggerEffect). These drive the lightning hit area.
+        private static void DumpSkillEffectDescs()
+        {
+            if (_skillDescLogged) return;
+            try
+            {
+                Type dbType = BGUFunctionLibraryCS_BgwType();
+                if (dbType == null) return;
+                MethodInfo getDesc = null;
+                foreach (MethodInfo mi in dbType.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                {
+                    if (mi.Name != "GetSkillEffectDesc") continue;
+                    ParameterInfo[] ps = mi.GetParameters();
+                    if (ps.Length == 2 && ps[0].ParameterType == typeof(int) &&
+                        ps[1].ParameterType == typeof(AActor))
+                    {
+                        getDesc = mi;
+                        break;
+                    }
+                }
+                if (getDesc == null) return;
+                ABGUCharacter target = null;
+                try
+                {
+                    TObjectIterator<ABGUCharacter> it = UObject.GetObjects<ABGUCharacter>(
+                        EObjectFlags.NoFlags, true, EInternalObjectFlags.None);
+                    foreach (ABGUCharacter c in it)
+                    {
+                        if (c == null || c.IsPendingKill || IsPlayerActor(c)) continue;
+                        string nm = objname_safe(c);
+                        if (!string.IsNullOrEmpty(nm) &&
+                            nm.IndexOf("ChuiLong", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            target = c;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                if (target == null) target = FindFocusPlayer();
+                if (target == null) return;
+
+                int[] ids = { 30250801, 30250802, 30250803, 30250901, 30250902, 30250903,
+                              30250904, 30250905, 30250906 };
+                int got = 0;
+                foreach (int id in ids)
+                {
+                    object desc = null;
+                    try { desc = getDesc.Invoke(null, new object[] { id, target }); }
+                    catch (Exception e) { Log("SKILLDESC invoke id=" + id + " " + e.GetType().Name + ": " + e.Message); }
+                    if (desc == null) continue;
+                    got++;
+                    Type dt = desc.GetType();
+                    StringBuilder sb = new StringBuilder();
+                    sb.Append("SKILLDESC id=").Append(id).Append(" target=").Append(ShortName(objname_safe(target)));
+                    string[] fields = { "EffectType", "EffectCategory", "TargetBase", "TargetCount",
+                                        "TargetFilter", "TargetTypeFilter", "AffiliationTypeFilter",
+                                        "Range", "EffectParamsInt", "EffectParamsFloat", "EffectParamsStr" };
+                    foreach (string fn in fields)
+                    {
+                        object v = GetField(dt, desc, fn);
+                        sb.Append(" ").Append(fn).Append("=").Append(SkillDescValue(v));
+                    }
+                    Log(sb.ToString());
+                    try
+                    {
+                        string raw = desc.ToString();
+                        if (!string.IsNullOrEmpty(raw) && raw.Length < 4000)
+                            Log("SKILLDESC_RAW id=" + id + " " + raw);
+                    }
+                    catch { }
+                }
+                if (got > 0) _skillDescLogged = true;
+            }
+            catch (Exception e)
+            {
+                Log("SKILLDESC ERR " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
         private static void ScanProjectiles()
         {
             if (_lastWorld == null) return;
@@ -3924,7 +4951,7 @@ namespace BMWShapeBridge
                 // 只在 actor 失效/IsDead/projend 时撤框。
                 rec.LastSeen = Environment.TickCount;
                 if (!rec.Built) BuildProjectileShapes(rec);
-                else if (rec.IsBullet)
+                else if (rec.IsBullet && !IsKnownNonDamageProjectile(rec.Name))
                 {
                     // BUC_BulletSweepCheckData.bHasDmgEffect is written by SetSweepCheckData on
                     // Evt_OnProjectileIDChanged. If we catch the actor immediately at spawn it can

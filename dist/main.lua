@@ -1,5 +1,5 @@
 --[[
-BMWHitbox / BMWNativeObserver  v0.6-beta
+BMWHitbox / BMWNativeObserver  v0.7-beta
   ------------------------------------------------------------------
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
@@ -38,6 +38,8 @@ local CONTROL = BASE .. "/control.tsv"
 local LUALOG = EVENTS .. ".lua.log"
 local MENU_CMD = BASE .. "/menu_cmd.txt"
 local PRESETS = BASE .. "/speed_presets.txt"
+local COLLISION_DIAG = BASE .. "/collision_diag.log"
+local MONTAGE_DIAG = BASE .. "/montage_diag.log"
 
 os.execute('if not exist "' .. BASE:gsub("/", "\\") .. '" mkdir "' .. BASE:gsub("/", "\\") .. '" >nul 2>nul')
 
@@ -198,10 +200,366 @@ local State = {
     last_scan = 0,
     tick = 0,
     scanned_proj = {},
+    diag_done = {},
+    diag_tries = {},
+    montage_diag_last = {},
+    montage_assets_seen = {},
     pc = nil,
     pawn = nil,
     gs = nil,
 }
+
+----------------------------------------------------------------------
+-- Custom check collision diagnostics
+-- Logs the StaticMesh BodySetup (AggGeom) behind CheckComp_Custom.
+-- Written only to collision_diag.log; no gameplay shapes are changed.
+----------------------------------------------------------------------
+local function diag_write(s)
+    pcall(function()
+        local f = io.open(COLLISION_DIAG, "a")
+        if f then
+            f:write(os.date("%Y-%m-%d %H:%M:%S") .. " " .. tostring(s) .. "\n")
+            f:close()
+        end
+    end)
+end
+
+local function diag_num(v, fmt)
+    local n = tonumber(v)
+    if n == nil then return "?" end
+    return string.format(fmt or "%.2f", n)
+end
+
+local function diag_rot(v)
+    if v == nil then return "?" end
+    local p = pget(v, "Pitch") or pget(v, "mPitch")
+    local y = pget(v, "Yaw") or pget(v, "mYaw")
+    local r = pget(v, "Roll") or pget(v, "mRoll")
+    return string.format("%.1f,%.1f,%.1f", tonumber(p) or 0, tonumber(y) or 0, tonumber(r) or 0)
+end
+
+local function diag_name(v)
+    if v == nil then return "?" end
+    local n = pget(v, "Name")
+    if n == nil then n = pcall_ret(function() return v:GetFName() end) end
+    if n == nil then return "?" end
+    local ok, s = pcall(function() return n:ToString() end)
+    if ok and s ~= nil then return tostring(s) end
+    return tostring(n)
+end
+
+local function diag_boxes(arr)
+    local es = iter_array(arr)
+    local out = { "n=" .. tostring(#es) }
+    local lim = math.min(#es, 12)
+    for i = 1, lim do
+        local e = es[i]
+        out[#out + 1] = string.format("[%d %s c=%s rot=%s xyz=%s/%s/%s]",
+            i, diag_name(e), vec_str(pget(e, "Center")), diag_rot(pget(e, "Rotation")),
+            diag_num(pget(e, "X"), "%.1f"), diag_num(pget(e, "Y"), "%.1f"), diag_num(pget(e, "Z"), "%.1f"))
+    end
+    if #es > lim then out[#out + 1] = "more=" .. tostring(#es - lim) end
+    return table.concat(out, " ")
+end
+
+local function diag_spheres(arr)
+    local es = iter_array(arr)
+    local out = { "n=" .. tostring(#es) }
+    local lim = math.min(#es, 12)
+    for i = 1, lim do
+        local e = es[i]
+        out[#out + 1] = string.format("[%d %s c=%s r=%s]",
+            i, diag_name(e), vec_str(pget(e, "Center")), diag_num(pget(e, "Radius"), "%.1f"))
+    end
+    if #es > lim then out[#out + 1] = "more=" .. tostring(#es - lim) end
+    return table.concat(out, " ")
+end
+
+local function diag_sphyls(arr)
+    local es = iter_array(arr)
+    local out = { "n=" .. tostring(#es) }
+    local lim = math.min(#es, 12)
+    for i = 1, lim do
+        local e = es[i]
+        out[#out + 1] = string.format("[%d %s c=%s rot=%s r=%s len=%s]",
+            i, diag_name(e), vec_str(pget(e, "Center")), diag_rot(pget(e, "Rotation")),
+            diag_num(pget(e, "Radius"), "%.1f"), diag_num(pget(e, "Length"), "%.1f"))
+    end
+    if #es > lim then out[#out + 1] = "more=" .. tostring(#es - lim) end
+    return table.concat(out, " ")
+end
+
+local function diag_tapered(arr)
+    local es = iter_array(arr)
+    local out = { "n=" .. tostring(#es) }
+    local lim = math.min(#es, 12)
+    for i = 1, lim do
+        local e = es[i]
+        out[#out + 1] = string.format("[%d %s c=%s rot=%s r0=%s r1=%s len=%s]",
+            i, diag_name(e), vec_str(pget(e, "Center")), diag_rot(pget(e, "Rotation")),
+            diag_num(pget(e, "Radius0"), "%.1f"), diag_num(pget(e, "Radius1"), "%.1f"),
+            diag_num(pget(e, "Length"), "%.1f"))
+    end
+    if #es > lim then out[#out + 1] = "more=" .. tostring(#es - lim) end
+    return table.concat(out, " ")
+end
+
+local function diag_convex(arr)
+    local es = iter_array(arr)
+    local out = { "n=" .. tostring(#es) }
+    local lim = math.min(#es, 8)
+    for i = 1, lim do
+        local e = es[i]
+        local vs = iter_array(pget(e, "VertexData"))
+        local idx = iter_array(pget(e, "IndexData"))
+        local minx, miny, minz = 1e18, 1e18, 1e18
+        local maxx, maxy, maxz = -1e18, -1e18, -1e18
+        for j = 1, #vs do
+            local v = vs[j]
+            local x = tonumber(pget(v, "X") or pget(v, "mX")) or 0
+            local y = tonumber(pget(v, "Y") or pget(v, "mY")) or 0
+            local z = tonumber(pget(v, "Z") or pget(v, "mZ")) or 0
+            if x < minx then minx = x end
+            if y < miny then miny = y end
+            if z < minz then minz = z end
+            if x > maxx then maxx = x end
+            if y > maxy then maxy = y end
+            if z > maxz then maxz = z end
+        end
+        out[#out + 1] = string.format("[%d %s verts=%d idx=%d bbox=%.1f..%.1f,%.1f..%.1f,%.1f..%.1f xf=%s]",
+            i, diag_name(e), #vs, #idx, minx, maxx, miny, maxy, minz, maxz,
+            vec_str(pcall_ret(function() return e.Transform.Translation end)))
+    end
+    if #es > lim then out[#out + 1] = "more=" .. tostring(#es - lim) end
+    return table.concat(out, " ")
+end
+
+local function diag_describe_mesh(mesh)
+    local out = {}
+    local body = pget(mesh, "BodySetup")
+    if not is_valid(body) then
+        body = pcall_ret(function() return mesh:GetBodySetup() end)
+    end
+    if not is_valid(body) then
+        out[#out + 1] = "body=INVALID"
+        return table.concat(out, " ")
+    end
+    out[#out + 1] = "trace=" .. tostring(pget(body, "CollisionTraceFlag"))
+    out[#out + 1] = "meshAll=" .. tostring(pget(body, "bMeshCollideAll"))
+    out[#out + 1] = "doubleSided=" .. tostring(pget(body, "bDoubleSidedGeometry"))
+    local agg = pget(body, "AggGeom")
+    if agg == nil then
+        out[#out + 1] = "agg=nil"
+        return table.concat(out, " ")
+    end
+    out[#out + 1] = "sphere=" .. diag_spheres(pget(agg, "SphereElems"))
+    out[#out + 1] = "box=" .. diag_boxes(pget(agg, "BoxElems"))
+    out[#out + 1] = "sphyl=" .. diag_sphyls(pget(agg, "SphylElems"))
+    out[#out + 1] = "taper=" .. diag_tapered(pget(agg, "TaperedCapsuleElems"))
+    out[#out + 1] = "convex=" .. diag_convex(pget(agg, "ConvexElems"))
+    return table.concat(out, " ")
+end
+
+local function diag_class_name(p)
+    local c = pcall_ret(function() return p:GetClass() end)
+    if is_valid(c) then
+        local n = pcall_ret(function() return c:GetName() end)
+        if n ~= nil and tostring(n) ~= "" then return tostring(n) end
+        local fn = objname(c)
+        if fn ~= "?" then return fn end
+    end
+    local full = objname(p)
+    local m = full and full:match("([%w_]+_C)_%d+")
+    if m then return m end
+    return full or "?"
+end
+
+local function diag_custom_collision(p)
+    local full = objname(p)
+    if full:find("Default__", 1, true) then return end
+    local cls = diag_class_name(p)
+    if cls == "?" or State.diag_done[cls] then return end
+    local custom = pget(p, "CustomCollisionComp")
+    if not is_valid(custom) then
+        custom = pcall_ret(function() return p:GetCustomCollisionComp() end)
+    end
+    if not is_valid(custom) then
+        local tries = (State.diag_tries[cls] or 0) + 1
+        State.diag_tries[cls] = tries
+        if tries >= 5 then
+            State.diag_done[cls] = true
+            diag_write("NOCUSTOM class=" .. cls)
+        end
+        return
+    end
+    local mesh = pget(custom, "StaticMesh")
+    if not is_valid(mesh) then
+        local tries = (State.diag_tries[cls] or 0) + 1
+        State.diag_tries[cls] = tries
+        if tries >= 5 then
+            State.diag_done[cls] = true
+            diag_write("NOMESH class=" .. cls .. " comp=" .. objname(custom))
+        end
+        return
+    end
+    State.diag_done[cls] = true
+    local msg = "CUSTOM class=" .. cls .. " comp=" .. objname(custom) ..
+        " mesh=" .. objname(mesh) .. " " .. diag_describe_mesh(mesh)
+    diag_write(msg)
+end
+
+local function diag_scan_custom()
+    local arr = pcall_ret(FindAllOf, "BGUProjectileBaseActor")
+    if arr == nil then arr = pcall_ret(FindAllOf, "BGUBulletBaseManaged") end
+    if arr == nil then return end
+    for _, p in ipairs(iter_array(arr)) do
+        if is_valid(p) then
+            local ok, err = pcall(diag_custom_collision, p)
+            if not ok then diag_write("DIAGERR " .. tostring(err)) end
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- Temporary montage / notify diagnostic (Little Li Dragon lightning).
+-- Lists the active montage's notify classes so an unhooked damage
+-- source can be identified instead of guessed.
+----------------------------------------------------------------------
+local function mdiag_write(s)
+    pcall(function()
+        local f = io.open(MONTAGE_DIAG, "a")
+        if f then
+            f:write(os.date("%Y-%m-%d %H:%M:%S") .. " " .. tostring(s) .. "\n")
+            f:close()
+        end
+    end)
+end
+
+local function mdiag_classname(obj)
+    if not is_valid(obj) then return "nil" end
+    -- Do not call GetClass()/GetName(): some instanced notify objects have a
+    -- null native UObject and GetName raises "UObject instance is nullptr".
+    -- GetFullName() is already pcall-protected inside objname() and starts
+    -- with the class name, e.g. "BANS_GSSweepCheck /Game/...:...".
+    local full = objname(obj)
+    local cls = full:match("^(%S+)")
+    if cls and cls ~= "?" then return cls end
+    return full
+end
+
+local function mdiag_name(v)
+    if v == nil then return "?" end
+    local ok, s = pcall(function() return v:ToString() end)
+    if ok and s ~= nil then return tostring(s) end
+    return tostring(v)
+end
+
+local function mdiag_notify_events(arr)
+    local es = iter_array(arr)
+    local out = {}
+    local n = #es
+    if n > 120 then n = 120 end
+    for i = 1, n do
+        local e = es[i]
+        local ok, line = pcall(function()
+            local obj = pget(e, "NotifyStateClass")
+            if not is_valid(obj) then obj = pget(e, "Notify") end
+            local cls = mdiag_classname(obj)
+            local nm = mdiag_name(pget(e, "NotifyName"))
+            local t = tonumber(pget(e, "DisplayTime")) or 0
+            local d = tonumber(pget(e, "Duration")) or 0
+            local extra = ""
+            if cls == "BAN_GSTriggerEffect" then
+                extra = string.format("{eid=%s,tt=%s}",
+                    tostring(pcall_ret(pget, obj, "EffectID")),
+                    tostring(pcall_ret(pget, obj, "TargetType")))
+            elseif cls == "BANS_GSAddBuffByID" then
+                extra = string.format("{buff=%s}",
+                    tostring(pcall_ret(pget, obj, "BuffID")))
+            end
+            return string.format("%d:%s/%s@%.2f+%.2f", i, nm, cls, t, d) .. extra
+        end)
+        if ok then
+            out[#out + 1] = line
+        else
+            out[#out + 1] = string.format("%d:ERR(%s)", i, tostring(line))
+        end
+    end
+    return out
+end
+
+local function mdiag_unit(c, name)
+    local m = pcall_ret(function() return c:GetCurrentMontage() end)
+    local mname = is_valid(m) and objname(m) or "none"
+    local okn, notifies = pcall(function()
+        return mdiag_notify_events(pget(m, "Notifies"))
+    end)
+    if not okn then notifies = { "ERR(" .. tostring(notifies) .. ")" } end
+    local mesh = pget(c, "Mesh")
+    if not is_valid(mesh) then mesh = pcall_ret(function() return c:GetMesh() end) end
+    local anim = nil
+    if is_valid(mesh) then anim = pcall_ret(function() return mesh:GetAnimInstance() end) end
+    local oka, active = pcall(function()
+        return mdiag_notify_events(pget(anim, "ActiveAnimNotifyState"))
+    end)
+    if not oka then active = { "ERR(" .. tostring(active) .. ")" } end
+    local sig = mname .. "|" .. table.concat(active, ",")
+    if State.montage_diag_last[name] == sig then return end
+    State.montage_diag_last[name] = sig
+    mdiag_write("MONT unit=" .. name .. " montage=" .. mname ..
+        " notifies=" .. table.concat(notifies, " ") ..
+        " active=" .. table.concat(active, " "))
+end
+
+local function mdiag_scan()
+    local any = false
+    local count = 0
+    local names = {}
+    for _, cls in ipairs({ "BGUCharacter", "Unit_LYS_ChuiLong_01A_C", "BGUCharacterCS" }) do
+        local chars = pcall_ret(FindAllOf, cls)
+        for _, c in ipairs(iter_array(chars)) do
+            count = count + 1
+            if is_valid(c) then
+                local n = objname(c)
+                if #names < 8 then names[#names + 1] = n end
+                if string.lower(n):find("chuilong", 1, true) then
+                    any = true
+                    local ok, err = pcall(mdiag_unit, c, n)
+                    if not ok then mdiag_write("ERR " .. tostring(err)) end
+                end
+            end
+        end
+    end
+    if not any and not State.montage_diag_no_match then
+        State.montage_diag_no_match = true
+        mdiag_write("CHARSCAN count=" .. tostring(count) ..
+            " no_lys first=" .. table.concat(names, " | "))
+    end
+end
+
+local function mdiag_all_montages()
+    local arr = pcall_ret(FindAllOf, "AnimMontage")
+    if not State.animscan_logged then
+        State.animscan_logged = true
+        mdiag_write("ANIMSCAN class=AnimMontage total=" ..
+            tostring(arr == nil and -1 or #iter_array(arr)))
+    end
+    if arr == nil then return end
+    for _, m in ipairs(iter_array(arr)) do
+        if is_valid(m) then
+            local n = objname(m)
+            if string.lower(n):find("chuilong", 1, true) and not State.montage_assets_seen[n] then
+                State.montage_assets_seen[n] = true
+                local ok, notifies = pcall(function()
+                    return mdiag_notify_events(pget(m, "Notifies"))
+                end)
+                if not ok then notifies = { "ERR(" .. tostring(notifies) .. ")" } end
+                mdiag_write("MONTASSET name=" .. n ..
+                    " notifies=" .. table.concat(notifies, " "))
+            end
+        end
+    end
+end
 
 local function get_pc()
     if is_valid(State.pc) then return State.pc end
@@ -625,6 +983,24 @@ local function snapshot(reason)
         end
     end
 
+    f:write("\n== LIGHTNING FX / SKILL AREAS <=60m ==\n")
+    local lfxs = find_all_class("BGULightningFXActorBase", "/Script/b1-Managed.BGULightningFXActorBase")
+    for _, c in ipairs(iter_array(lfxs)) do
+        if is_valid(c) then
+            local loc = actor_loc(c)
+            if loc then
+                local d = dist_between(loc, ploc)
+                if d <= 60000 then f:write(string.format("%.0f\t%s\n", d, objname(c))) end
+            else
+                f:write(string.format("?\t%s\n", objname(c)))
+            end
+        end
+    end
+    local areas = find_all_class("AFSkillArea", "/Script/b1-Managed.AFSkillArea")
+    for _, a in ipairs(iter_array(areas)) do
+        if is_valid(a) then f:write(string.format("AREA\t%s\n", objname(a))) end
+    end
+
     f:write("\n== LAST EVENTS ==\n")
     for _, line in ipairs(event_ring) do f:write(line .. "\n") end
     f:close()
@@ -643,6 +1019,58 @@ local hooks = {
     { path = "/Script/b1-Managed.BANS_GSAttackWarnning:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
     { path = "/Script/b1-Managed.BANS_GSSpawnBullets:GSNotifyBeginCS", cb = function(self, np, d) emit("spawn", self, np, d) end },
     { path = "/Script/b1-Managed.BANS_GSSpawnBullets:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
+    { path = "/Script/b1-Managed.BANS_GSAISkillFeature:GSNotifyBeginCS", cb = function(self, np, d) emit("skillarea", self, np, d) end },
+    { path = "/Script/b1-Managed.BAN_GSSpawnLightningActor:GSNotifyCS", cb = function(self, np, d) emit("banlightning", self, np, d) end },
+    { path = "/Script/b1-Managed.BAN_SpawnLightningFXActor:GSNotifyCS", cb = function(self, np, d) emit("banlightningfx", self, np, d) end },
+    { path = "/Script/b1-Managed.BAN_SpawnLightningFXActor_MultiSockets:GSNotifyCS", cb = function(self, np, d) emit("banlightningfxmulti", self, np, d) end },
+    { path = "/Script/b1-Managed.BANS_GSCloseCollisionCompHitMove:GSNotifyBeginCS", cb = function(self, np, d) emit("closecomp_begin", self, np, d) end },
+    { path = "/Script/b1-Managed.BANS_GSCloseCollisionCompHitMove:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
+    { path = "/Script/b1-Managed.BANS_GSCloseHitMove:GSNotifyBeginCS", cb = function(self, np, d) emit("closehit_begin", self, np, d) end },
+    { path = "/Script/b1-Managed.BANS_GSCloseHitMove:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
+    { path = "/Script/b1-Managed.BANS_GSHitMoveCollisionScale:GSNotifyBeginCS", cb = function(self, np, d) emit("hitmovescale_begin", self, np, d) end },
+    { path = "/Script/b1-Managed.BANS_GSHitMoveCollisionScale:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
+    { path = "/Script/b1-Managed.BAN_GSTriggerEffect:GSNotifyCS", cb = function(self, np, d)
+        emit("triggereffect", self, np, d)
+        local g = pcall_ret(function() return self:get() end) or self
+        if is_valid(g) then
+            local full = objname(g)
+            local eidv = pcall_ret(pget, g, "EffectID")
+            local eid = pcall_ret(tonumber, eidv)
+            local tt = pcall_ret(pget, g, "TargetType")
+            local ttnum = pcall_ret(tonumber, tt)
+            log("TRIGGEREFFECT name=%s eid=%s target=%s cmd=%s",
+                full, tostring(eidv),
+                tostring(tt),
+                tostring(pcall_ret(pget, g, "Command")))
+            if eid and State.enabled and not State.loading then
+                local npObj = pcall_ret(function() return np:get() end) or np
+                local owner = npObj and pcall_ret(pget, npObj, "owner")
+                local world = npObj and pcall_ret(pget, npObj, "World")
+                if is_valid(owner) then
+                    local ownerAddr = addr_of(owner)
+                    local ownerName = objname(owner)
+                    local worldAddr, worldName = "0", "?"
+                    if is_valid(world) then
+                        worldAddr = addr_of(world)
+                        worldName = objname(world)
+                    end
+                    write_event(string.format("skilltrigger\t%d\t%d\t%s\t%s\t%s\t%s",
+                        math.floor(eid + 0.5), math.floor((ttnum or 0) + 0.5),
+                        ownerAddr, ownerName, worldAddr, worldName))
+                end
+            end
+        end
+    end },
+    { path = "/Script/b1-Managed.BANS_GSAddBuffByID:GSNotifyBeginCS", cb = function(self, np, d)
+        emit("addbuff", self, np, d)
+        local g = pcall_ret(function() return self:get() end) or self
+        if is_valid(g) then
+            log("ADDBUFF name=%s id=%s layer=%s", objname(g),
+                tostring(pcall_ret(pget, g, "BuffID")),
+                tostring(pcall_ret(pget, g, "BuffLayer")))
+        end
+    end },
+    { path = "/Script/b1-Managed.BANS_GSAddBuffByID:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
 }
 
 -- v1.9.9: 2026-12-14 的 crash dumps 多次在 UE4SS.dll+0x67340f 崩在同一处
@@ -760,7 +1188,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-log("loaded v0.6-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单; Ctrl+Alt+F8=无敌")
+log("loaded v0.7-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单; Ctrl+Alt+F8=无敌")
     write_control()
 end)
 
