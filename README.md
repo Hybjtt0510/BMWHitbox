@@ -1,28 +1,39 @@
 # BMWHitbox
 
-**《黑神话：悟空》判定框可视化 Mod · v0.5 测试版**
+**《黑神话：悟空》判定框可视化 Mod · v0.6 测试版**
 
-把敌人的攻击预警（蓝框）和伤害判定（黄框）实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、无敌等测试工具。
+把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、无敌等测试工具。
 
-> 这是测试版 0.5，仅供学习、单机测试与个人调试使用。建议先备份存档；本 Mod 会修改运行中的角色属性、注入 QPC 时钟钩子。游戏更新后类名、字段或偏移可能变化，导致部分功能失效或闪退。
+> 这是测试版 0.6，仅供学习、单机测试与个人调试使用。建议先备份存档；本 Mod 会修改运行中的角色属性、注入 QPC 时钟钩子。游戏更新后类名、字段或偏移可能变化，导致部分功能失效或闪退。
 >
-> **下载：** <https://github.com/Hybjtt0510/BMWHitbox/releases> （下载最新的测试版 zip；也可以直接使用仓库中的 `dist\`）。
+> **下载：** <https://github.com/Hybjtt0510/BMWHitbox/releases/tag/v0.6-beta> （下载最新的测试版 zip；也可以直接使用仓库中的 `dist\`）。
+>
+> 0.6 以修复判定框显示问题为主，对应的内部构建号为 1.9.10。
+
+---
+
+## 特别说明：与风灵月影的关系
+
+本项目**没有针对风灵月影做专门的兼容适配**。风灵月影是闭源软件，早期尝试适配时遇到过兼容性问题，之后没有继续做适配。两者同时使用可能出现快捷键冲突、数值/时钟叠加等不可预期行为；需要使用风灵月影的其它功能时，建议单独运行并自行评估兼容性。
+
+本项目以判定框可视化为核心，并集成少量常用的辅助功能（全局倍速、棍势预设、满棍势、无敌等）。希望它能为喜欢反复挑战、研究 Boss 招式和练习闪身/识破的玩家提供一些便利。
 
 ---
 
 ## 功能
 
-- **蓝框（闪身/预警判定）**：`BANS_GSAttackWarnning` 的攻击预警判定球，以及带真实闪身窗口的子弹/法术场 warning。
-- **黄框（攻击/伤害判定）**：`BANS_GSSweepCheck` 的伤害判定球，以及投射物伤害体。
-- **精确闪身窗口**：蓝框区域命中玩家时，游戏会打开 `BUS_PreciseDodgeComp` 的精确闪身窗口；Mod 按这个窗口提供监测日志。
+- **闪身判定框（蓝色）**：`BANS_GSAttackWarnning` 的攻击预警判定球，以及带真实闪身窗口的子弹/法术场 warning。
+- **攻击判定框（黄色）**：`BANS_GSSweepCheck` 的伤害判定球，以及投射物伤害体。
+- **精确闪身窗口**：闪身判定框区域命中玩家时，游戏会打开 `BUS_PreciseDodgeComp` 的精确闪身窗口；Mod 可按这个窗口提供监测日志（默认关闭）。
 - **全局速度**：`0.05x–20x` 的全局 QPC 倍速；默认慢速预设 `0.1x`，快速预设 `10x`，数字小键盘可随时加减速、复原。
 - **F9 面板**：设置当前棍势、攻击、伤害减免，编辑速度预设，切换满棍势/无敌，显示完整快捷键表。
 - **棍势预设**：在 F9 里应用一次“棍势”即可保存目标；以后按 `Num6` 可一次性回到该值。
 - **满棍势**：`Num5` 每 50 ms 把当前 `Pevalue` 补到上限，独立于 `Num6` 的一次性预设。
 - **无敌**：`Ctrl+Alt+F8` 把伤害减免临时调到 100%。
 - **热键音效**：开关类热键有高/低音提示（需要 `sfx*.wav`）。
-- **黑熊精 BPOD 处理**：隐藏黑熊精那个常驻且不造成伤害的 BPOD 黄色大球；不影响蓝 warning。
+- **黑熊精 BPOD 处理**：隐藏黑熊精那个常驻且不造成伤害的 BPOD 巨大攻击判定框；不影响闪身判定框。
 - **投射物/魔法场区分**：蓝/黄按实际可触发闪身的来源分类，而不是只看配置字段名。
+- **尺寸与显示修正**：支持 `CustomShape(5)` 的静态网格包围盒；投射物按 `CheckShapeIsValid` / `EnableSweepCheck` / `SweepDelayTimer` 门控；非伤害子弹按 `bHasDmgEffect` 过滤。
 - **事件与诊断日志**：记录 BANS 事件、投射物、形状、绑定、速度/帧间隔和精确窗口监测。
 
 ---
@@ -65,13 +76,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 设游戏安装目录为 `<Game>`，例如 `D:\Steam\steamapps\common\BlackMythWukong`。
 
-1. 把 `dist\` 下的以下文件复制到  
+1. 把 `dist\` 下的以下文件复制到
    `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`：
    - `BMWShapeBridge.dll`
    - `BMWSpeed.dll`
    - `sfx_on.wav`
    - `sfx_off.wav`
-2. 把 `dist\main.lua` 复制到  
+2. 把 `dist\main.lua` 复制到
    `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\Scripts\main.lua`。
 3. 编辑 `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`，确保存在一行：
    ```text
@@ -88,7 +99,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 2. 删除 `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`。
 3. 删除 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\`（如果该目录只有本 Mod 的文件）。
 4. 从 `ue4ss\Mods\mods.txt` 中删除或把 `BMWNativeObserver` 改为 `0`。
-5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\`（日志、预设、快照）。
+5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\`（日志、预设等）。
 6. 不要删除整个 `CSharpLoader\` 或 `ue4ss\`，除非你确认没有安装其它 Mod。
 
 ---
@@ -97,12 +108,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 1. 启动游戏，进入可操作状态。
 2. 按 **`Ctrl+Num1`** 打开判定检测（默认关闭；打开时会注册 Lua hook）。
-3. 按 **`Num2`** 显示蓝框，按 **`Num3`** 显示黄框。
+3. 按 **`Num2`** 显示闪身判定框，按 **`Num3`** 显示攻击判定框。
 4. 按 **`F9`** 打开面板，设置棍势/攻击/伤害减免、速度预设、满棍势和无敌。
 
 > **NumLock 必须打开。** 本机 UE4SS 的 `Key.NUM_ZERO` 存在映射错误，所以本 Mod 不使用 Num0，改用 Num1 作为慢速/总开关。
 >
 > F9 面板只在游戏窗口处于前台时显示；切到其它程序会隐藏。
+>
+> 0.6 起统一使用“闪身判定框 / 攻击判定框”的称呼；它们分别以蓝色 / 黄色显示。
 
 ### 热键
 
@@ -114,8 +127,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 | `Num4` / `Ctrl+Num5` | 快速预设切换（默认 10x）；再按回原速 |
 | `Num5` | 保持满棍势（每 50 ms 补到上限） |
 | `Num6` | 一次性回到 F9 保存的预设棍势 |
-| `Num2` | 蓝框（闪身/预警）显示开关 |
-| `Num3` | 黄框（伤害）显示开关 |
+| `Num2` | 闪身判定框（蓝色）显示开关 |
+| `Num3` | 攻击判定框（黄色）显示开关 |
 | `Ctrl+Num3` | 黑熊精 BPOD/身体框显示开关 |
 | `Num+` / `Num-` | 当前速度 ×2 / ÷2 |
 | `Num.` | 速度复原到 1.0x |
@@ -123,12 +136,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 | `Ctrl+Alt+F8` | 无敌（伤害减免 100%）开关 |
 | `Ctrl+Num/` | 暂停 / 恢复 |
 
-### 蓝框和黄框是什么意思
+### 闪身判定框和攻击判定框是什么意思
 
-- **蓝框**是游戏的攻击预警/可闪范围。只有玩家位于蓝框范围内时，游戏才会为精确闪身组件打开窗口；蓝框不等于伤害框。
-- **黄框**是实际伤害判定的范围/时间。
-- 两者可以同时出现，也可能只在空间上部分重叠。蓝框出现时不要假设一定会掉血；黄框出现也不代表一定能精确闪身。
-- 游戏中还有**没有任何 shape 的 warning 记录**。本 Mod 不会为这种记录凭空造一个蓝框；可通过日志和精确窗口监测判断这一招是否真的可闪。
+- **闪身判定框（蓝色）**是游戏的攻击预警/可闪范围。只有玩家位于闪身判定框范围内时，游戏才会为精确闪身组件打开窗口；闪身判定框不等于攻击判定框。
+- **攻击判定框（黄色）**是实际伤害判定的范围/时间。
+- 两者可以同时出现，也可能只在空间上部分重叠。闪身判定框出现时不要假设一定会掉血；攻击判定框出现也不代表一定能精确闪身。
+- 游戏中还有**没有任何 shape 的 warning 记录**。本 Mod 不会为这种记录凭空造一个闪身判定框；可通过日志和精确窗口监测判断这一招是否真的可闪。
+- 当闪身判定框与攻击判定框完全重合时，为避免黄色线条盖住蓝色线条，默认只显示闪身判定框；此时关闭 `Num2` 可以看到攻击判定框。
 
 ---
 
@@ -169,16 +183,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 | `control.tsv` | 当前速度、显示开关、控制序号 |
 | `speed_presets.txt` | 慢速/快速预设值 |
 | `focus_preset.txt` | `Num6` 使用的预设棍势 |
-| `snapshot_*.tsv` | 玩家受击时的现场快照 |
 | `monitor.on` | 存在时开启精确窗口监测（见下） |
 
 ### 常见问题
 
-- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.5-beta` 和 `HOOKS ON`。
-- **某一招没有蓝框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
-- **只有黄框没有蓝框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
-- **黑熊精某个下砸/踩脚没有蓝框**：v0.5 已修复一个历史问题：部分 warning 的判定形状只有 `PD_` socket。若仍有缺框，开启精确窗口监测后反馈日志。
-- **减速后卡顿**：v0.5 的 QPC 路径已改为非 1x 无锁读取；若再次遇到，保留 `bridge.log` 中的 `PERF` 行。
+- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.6-beta` 和 `HOOKS ON`。
+- **某一招没有闪身判定框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
+- **只有攻击判定框没有闪身判定框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
+- **黑熊精某个下砸/踩脚没有闪身判定框**：0.5 起已修复部分 warning 仅含 `PD_` socket 时被跳过的问题；0.6 保持该修复。若仍有缺框，开启精确窗口监测后反馈日志。
+- **投射物判定框尺寸异常**：0.6 支持 `CustomShape(5)` 的静态网格包围盒，并加入投射物激活门控；如果仍有异常，请附对应时间段的 `bridge.log`，重点看 `CUSTOM`、`CHECK`、`sweep` 相关行。
+- **减速后卡顿**：QPC 路径使用非 1x 无锁读取；若再次遇到，保留 `bridge.log` 中的 `PERF` 行。
 - **游戏闪退**：先确认是否同时装了两个以上重度 UI/性能类 C# Mod。退出游戏，保留 `b1.log` 与 `UE4SS.log`，再尝试只保留本 Mod 和加载器。不要在关卡加载过程中反复切图或热插拔 Mod。
 - **F9 打不开**：先点一下游戏让它在前台；F9 是独立 Win32 浮层，切到其它程序会隐藏。若快捷键被其它软件占用，可在日志里查看 `RegisterHotKey` 错误。
 
@@ -195,8 +209,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
    MON PD enter t=... warn=... lastWarn=...
    MON PD end durMs=... warnMax=... lastWarn=...
    ```
-   - `warn`：进入窗口时有效的蓝色 warning binding 数量。
-   - `warnMax`：窗口期间曾经达到的最大数量；`0` 表示窗口开了但整段没有蓝框。
+   - `warn`：进入窗口时有效的闪身判定框 warning binding 数量。
+   - `warnMax`：窗口期间曾经达到的最大数量；`0` 表示窗口开了但整段没有闪身判定框。
    - `lastWarn`：最近一次非玩家 `BANS_GSAttackWarnning` 的键名。
 4. 测完可删除 `monitor.on`；不删除时每次启动都会继续记录。
 
@@ -206,23 +220,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameD
 
 ## 已知限制
 
-- 这是 **v0.5 测试版**。目前的主要验证集中在寅虎和黑熊精；其它 Boss、所有招式阶段和所有游戏版本尚未逐一验证。
+- 这是 **v0.6 测试版**。0.5 阶段验证过寅虎、黑熊精等；0.6 的修复在幽魂、灵虚子、鸦香客、广谋、白衣秀士上确认通过。其它 Boss、所有招式阶段和所有游戏版本尚未逐一验证。
 - 游戏更新后反射字段、类名或资产结构可能变化，本 Mod 可能失效或崩溃；这类问题需要重新适配。
 - 部分 warning 在游戏数据里没有 shape；本 Mod 不补画不存在的判定。
+- 极少数尚未单独处理的形状类型（例如 `CheckShapeType` 的 `0`/`4`）可能回退到组件或 Actor 包围盒，尺寸不一定完全准确。
+- 投射物/魔法场的判定框是对游戏判定数据的可视化近似，不保证与实际碰撞逐面一致。
+- 蓝黄完全重合时只保留闪身判定框，这是有意设计；需要看攻击判定框时关闭 `Num2`。
+- 剩余 BANS Lua hook 仍可能是未来闪退的来源；0.6 已移除较高风险的对象生命周期 hook、自动快照触发和周期全量扫描。
 - 全局倍速基于 QPC 钩子，目标是影响游戏世界/菜单/过场等同一时钟的部分；不同 UI 是否全部跟随尚未完整验证。
 - 速度操作会改变游戏逻辑时间。不要在需要正常计时、联机或其它不希望改变时间的场景中使用。
 - 与其它 C#/UMG Mod（尤其实时信息面板、调试面板）同时使用时，资源与游戏线程开销会叠加；遇到闪退/卡顿请先用最小 Mod 集复现。
 - 本 Mod 需要与游戏版本匹配的加载器；加载器或游戏更新后不保证直接兼容。
+- 与风灵月影没有专门的兼容适配，详见上文的“特别说明”。
 
 ---
 
 ## 反馈问题时请附上
 
-- 版本号（应看到 `init v0.5-beta`）。
-- 发生了哪些招式/阶段、蓝框还是黄框缺失。
+- 版本号（应看到 `init v0.6-beta`）。
+- 发生了哪些招式/阶段，闪身判定框还是攻击判定框缺失。
 - `bridge.log` 相关时间段（可附完整文件）以及 `events.tsv.lua.log`。
 - 若反馈精确窗口问题，提供开启 `monitor.on` 后的 `MON` 行。
-- 游戏版本、CSharpLoader/UE4SS 版本、是否有其它 Mod 同时启用。
+- 游戏版本、CSharpLoader/UE4SS 版本、是否有其它 Mod 或修改器同时启用。
 
 ---
 
@@ -244,5 +263,6 @@ scripts/            构建与安装脚本
 ## 声明
 
 - 本项目不包含《黑神话：悟空》游戏本体、游戏资源、CSharpLoader 或 UE4SS。
+- 本项目与风灵月影及其作者没有隶属或合作关系，也未做专门兼容适配。
 - 本项目仅供学习、研究与单机游戏测试；请在备份存档后使用，并遵守游戏与服务条款。
 - 使用本 Mod 造成的任何游戏异常、存档损坏或账号风险由使用者自行承担。

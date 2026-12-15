@@ -1,10 +1,10 @@
 --[[
-  BMWHitbox / BMWNativeObserver  v0.5-beta
+BMWHitbox / BMWNativeObserver  v0.6-beta
   ------------------------------------------------------------------
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
     2) 全局倍速（QPC speedhack，菜单/败阵/过场/UI 都走同一时钟）
-    3) 受伤时自动快照（用于找遗漏的伤害来源）
+    3) 热键与菜单控制（速度、显示开关、棍势、无敌）
 
   热键（v1.7.2 小键盘；NumLock 必须开）：
     Ctrl+Num1          Mod 总开关（默认关）：开=注册判定 hook，关=注销 hook 不再检测
@@ -29,7 +29,6 @@
   输出：
     %LOCALAPPDATA%\b1\shape_bridge\events.tsv
     %LOCALAPPDATA%\b1\shape_bridge\control.tsv
-    %LOCALAPPDATA%\b1\shape_bridge\snapshot_*.tsv
 ]]
 
 local MOD = "BMWHitbox"
@@ -497,15 +496,6 @@ local function emit(kind, self, np, durWrap)
     ring_push(line)
     if kind ~= "end" then
         active[name] = { kind = kind, name = name, owner = ownerName, dur = dur, t = os.date("%H:%M:%S") }
-        if is_player_name(ownerName) then
-            local ln = string.lower(name)
-            if (ln:find("/behit/", 1, true) or ln:find("_bh_", 1, true)) and State.last_snapshot_montage ~= name then
-                State.last_snapshot_montage = name
-                if snapshot_hook then
-                    ExecuteWithDelay(60, function() pcall(snapshot_hook, "auto_hit") end)
-                end
-            end
-        end
     else
         active[name] = nil
     end
@@ -653,52 +643,22 @@ local hooks = {
     { path = "/Script/b1-Managed.BANS_GSAttackWarnning:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
     { path = "/Script/b1-Managed.BANS_GSSpawnBullets:GSNotifyBeginCS", cb = function(self, np, d) emit("spawn", self, np, d) end },
     { path = "/Script/b1-Managed.BANS_GSSpawnBullets:GSNotifyEndCS", cb = function(self) emit("end", self, nil, nil) end },
-    { path = "/Script/b1-Managed.BGUProjectileBaseActor:BeginPlayCS", cb = function(self) emit_actor("proj", pcall_ret(function() return self:get() end) or self, true) end },
-    { path = "/Script/b1-Managed.BGUProjectileBaseActor:OnConstructionCS", cb = function(self, tr) emit_actor("proj", pcall_ret(function() return self:get() end) or self, true) end },
-    { path = "/Script/b1-Managed.BGUProjectileBaseActor:SpawnFinished", cb = function(self, info) emit_actor("proj", pcall_ret(function() return self:get() end) or self, true) end },
-    { path = "/Script/b1-Managed.BGUProjectileBaseActor:OnDead", cb = function(self)
-        if not State.enabled then return end
-        local a = pcall_ret(function() return self:get() end) or self
-        local n = objname(a)
-        if n ~= "?" then
-            local line = string.format("projend\t%s\t%s\t?\t?\t?\t0\t0\t0\t0", n, addr_of(a))
-            write_event(line); ring_push(line)
-        end
-    end },
 }
+
+-- v1.9.9: 2026-12-14 的 crash dumps 多次在 UE4SS.dll+0x67340f 崩在同一处
+-- (RC::Unreal::UObjectBase + Lua UObject wrapper)，调用链经过
+-- StaticConstructObject -> Lua。原来的 NotifyOnNewObject 和
+-- BGUProjectileBaseActor:BeginPlay/OnConstruction/SpawnFinished/OnDead 回调会在
+-- 对象刚构造/正在销毁时去访问 UObject；C# 侧已有 ScanProjectiles + BANS spawn
+-- 触发扫描，投射物不需要这些 Lua 对象生命周期回调。
+-- 这里保留 BANS notify hooks（黄框 damage shape 仍需要），不再注册对象生命周期 hook。
 
 -- v1.7.1：Mod 关闭时不注册这些 UFunction hook，避免每招每段 Notify 都回调 Lua。
 -- 打开时 RegisterHook 拿 preId/postId；关闭时用 UnregisterHook 注销。
-local obj_hooks_registered = false
-
-local function register_obj_hooks()
-    if obj_hooks_registered then return end
-    obj_hooks_registered = true
-    pcall(function()
-        NotifyOnNewObject("/Script/b1-Managed.BGUDamageCaster", function(obj)
-            if not State.enabled then return end
-            emit_actor("caster", obj)
-        end)
-    end)
-    pcall(function()
-        NotifyOnNewObject("/Script/b1-Managed.BGUProjectileBaseActor", function(obj)
-            if not State.enabled then return end
-            emit_actor("proj", obj, true)
-        end)
-    end)
-    pcall(function()
-        NotifyOnNewObject("/Script/b1-Managed.BGUBulletBaseManaged", function(obj)
-            if not State.enabled then return end
-            emit_actor("proj", obj, true)
-        end)
-    end)
-    log("OBJ HOOKS REGISTERED")
-end
 
 local function register_all_hooks()
     if State.hooks_registered then return end
     State.hooks_registered = true
-    register_obj_hooks()
     local okn = 0
     for _, h in ipairs(hooks) do
         if h.pre == nil then
@@ -790,7 +750,7 @@ local function maintain()
             if apply_global() then State.pending_apply = false end
         end
         if State.tick % 5 == 0 then write_control() end
-        if State.enabled and State.tick % 30 == 0 then
+        if State.enabled and State.tick % 5 == 0 then
             write_event("scan\t0\t0\t?\t?\t?\t0\t0\t0\t0")
         end
     end)
@@ -800,7 +760,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-    log("loaded v0.5-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num.=复原 Num2=闪身 Num3=攻击; F9=菜单; Ctrl+Alt+F8=无敌")
+log("loaded v0.6-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单; Ctrl+Alt+F8=无敌")
     write_control()
 end)
 
@@ -840,7 +800,7 @@ local function toggle_mod()
         write_control()
         register_all_hooks()
         write_event("scan\t0\t0\t?\t?\t?\t0\t0\t0\t0")
-        log("MOD ON  (检测已启用: Num2=闪身框 Num3=攻击框 Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num.=复原)")
+        log("MOD ON  (检测已启用: Num2=闪身判定框 Num3=攻击判定框 Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num.=复原)")
     else
         unregister_all_hooks()
         signal_sfx(false)
@@ -1000,9 +960,3 @@ load_presets()
 write_control()
 log("SPEED presets slow=%s fast=%s", fmt_speed(State.slow_speed or SLOW_SPEED), fmt_speed(State.fast_speed or FAST_SPEED))
 log("BMWHitbox loaded; events=%s", EVENTS)
-
-local function periodic_scan()
-    if State.enabled then pcall(scan_projectiles) end
-    ExecuteWithDelay(3000, periodic_scan)
-end
-ExecuteWithDelay(5000, periodic_scan)

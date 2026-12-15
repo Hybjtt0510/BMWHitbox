@@ -106,4 +106,4 @@ if (Test-Path $modsTxt) {
 
 Write-Host "Installed to: $modDir"
 Write-Host "Installed to: $luaDir"
-Write-Host 'Start the game, press Ctrl+Num1 to enable detection, then Num2 for blue / Num3 for yellow.'
+Write-Host 'Start the game, press Ctrl+Num1 to enable detection, then Num2 for 闪身判定框 / Num3 for 攻击判定框.'

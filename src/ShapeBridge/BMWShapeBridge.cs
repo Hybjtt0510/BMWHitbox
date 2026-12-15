@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.5-beta"; } }
+        public string Version { get { return "0.6-beta"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -74,6 +74,15 @@ namespace BMWShapeBridge
             public int LastSeen;
         }
 
+        // v1.9.2：直接轮询攻击者当前的 AttackWarningConfigMap，不再只等 Lua 文件事件。
+        private class WarnAttacker
+        {
+            public AActor Actor;
+            public object Comp;
+            public long Addr;
+            public string Name;
+        }
+
         private class ProjectileRec
         {
             public string Key;
@@ -93,6 +102,8 @@ namespace BMWShapeBridge
             public bool IsMagicField;
             public bool HasDmgEffect;
             public bool DodgeWarning;
+            public bool SweepWaitLogged;
+            public bool WarningEnabled;
         }
 
         private static string _dir;
@@ -175,6 +186,28 @@ namespace BMWShapeBridge
         private static int _warnDropped;
         private static int _widgetFailCount;
         private static int _socketFallbackCount;
+        private static int _boneFallbackCount;
+        private static int _warnLineFailCount;
+        private static int _warnSkipShowCount;
+        private static int _missingDiagCount;
+        private static bool _boneIndexErrLogged;
+        private static readonly HashSet<string> _missingDiagSeen = new HashSet<string>();
+        private static readonly List<WarnAttacker> _warnAttackers = new List<WarnAttacker>();
+        private static readonly HashSet<string> _directWarnActive = new HashSet<string>();
+        private static readonly HashSet<string> _directWarnOwners = new HashSet<string>();
+        private static readonly Dictionary<string, List<string>> _luaWarnKeysByOwner = new Dictionary<string, List<string>>();
+        private static int _lastWarnCacheMs;
+        private static int _directWarnAddedLogged;
+        private static int _directWarnSkipLogged;
+        private static int _directWarnAttachLogged;
+        private static int _directWarnMissLogged;
+        private static int _weaponMeshLogged;
+        private static int _shapeSkipLogged;
+        private static int _physBodySkipLogged;
+        private static int _projectileReclassLogged;
+        private static int _customShapeLogged;
+        private static int _noDmgBulletLogged;
+        private static bool _projectileVisibilityDirty;
         private static bool _widgetLimitLogged;
         // ---- v1.7.1 热键音效（Lua 写控制文件，C# 播放 WAV）----
         private static int _sfxLast = -1;
@@ -693,6 +726,7 @@ namespace BMWShapeBridge
 
                 ReadControl();
                 if (_worldLoading) return true;
+                UpdateDirectWarnings(Environment.TickCount);
                 TrackPerf();
                 UpdatePrewarm();
                 UpdateFocusLock();
@@ -1056,7 +1090,19 @@ namespace BMWShapeBridge
                         if (v > 20f) v = 20f;
                         _animScale = v;
                     }
-                    else if (s.StartsWith("show_warn=", StringComparison.Ordinal)) _showWarn = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("show_warn=", StringComparison.Ordinal))
+                    {
+                        bool v = s.EndsWith("1", StringComparison.Ordinal);
+                        if (v != _showWarn)
+                        {
+                            _showWarn = v;
+                            // Rebuild projectiles once the game thread next runs: whether
+                            // damage bindings exist is decided at build time (duplicate
+                            // warning/damage geometry), so in-flight projectiles must be
+                            // rebuilt when the warning display changes.
+                            _projectileVisibilityDirty = true;
+                        }
+                    }
                     else if (s.StartsWith("show_dmg=", StringComparison.Ordinal)) _showDamage = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("show_bpod=", StringComparison.Ordinal)) _showBpod = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("focus_lock=", StringComparison.Ordinal)) focusLock = s.EndsWith("1", StringComparison.Ordinal);
@@ -1166,6 +1212,243 @@ namespace BMWShapeBridge
             catch { }
         }
 
+        private static void RegisterLuaWarnKey(string ownerAddr, string fullName)
+        {
+            if (string.IsNullOrEmpty(ownerAddr) || string.IsNullOrEmpty(fullName)) return;
+            List<string> list;
+            if (!_luaWarnKeysByOwner.TryGetValue(ownerAddr, out list))
+            {
+                list = new List<string>();
+                _luaWarnKeysByOwner[ownerAddr] = list;
+            }
+            if (!list.Contains(fullName))
+            {
+                if (list.Count >= 64) list.RemoveAt(0);
+                list.Add(fullName);
+            }
+        }
+
+        private static void RemoveLuaWarnKeysForOwner(string ownerAddr)
+        {
+            List<string> list;
+            if (!_luaWarnKeysByOwner.TryGetValue(ownerAddr, out list)) return;
+            for (int i = 0; i < list.Count; i++) ClearKey(list[i]);
+            _luaWarnKeysByOwner.Remove(ownerAddr);
+        }
+
+        private static WarnAttacker FindWarnAttacker(long addr)
+        {
+            for (int i = 0; i < _warnAttackers.Count; i++)
+            {
+                WarnAttacker wa = _warnAttackers[i];
+                if (wa != null && wa.Addr == addr) return wa;
+            }
+            return null;
+        }
+
+        private static AActor ResolveOwnerActor(string ownerAddr, string ownerName)
+        {
+            AActor actor = null;
+            if (!string.IsNullOrEmpty(ownerAddr) && ownerAddr != "0" && ownerAddr != "?")
+            {
+                try { actor = FindByAddr<AActor>(ownerAddr); } catch { }
+            }
+            if (actor == null && !string.IsNullOrEmpty(ownerName))
+            {
+                try { actor = Find<AActor>(ownerName); } catch { }
+            }
+            return actor;
+        }
+
+        // 与 BANS_GSSweepCheck / BANS_GSAttackWarnning 的 WrapCheckShapeList 对齐：
+        // WeaponIndex>=0 时，游戏会把 shape.SKComp 设成该武器的 SkeletalMeshComp；
+        // 这些 Hit_Weapon_*/Hit_* socket 在武器 actor 上，不在 CharacterMesh0 上。
+        private static USkeletalMeshComponent ResolveWeaponMesh(AActor ownerActor, int weaponIndex)
+        {
+            if (ownerActor == null || weaponIndex < 0) return null;
+            try
+            {
+                AActor weapon = BGUFunctionLibraryCS.BGUGetWeaponByIndex(ownerActor, weaponIndex);
+                BGUWeaponBase wb = weapon as BGUWeaponBase;
+                if (wb != null) return wb.SkeletalMeshComp;
+            }
+            catch { }
+            return null;
+        }
+
+        private static void EnsureWarnAttacker(string ownerAddr, string ownerName)
+        {
+            if (string.IsNullOrEmpty(ownerAddr) || ownerAddr == "0" || ownerAddr == "?") return;
+            long addr;
+            if (!long.TryParse(ownerAddr, NumberStyles.Integer, CultureInfo.InvariantCulture, out addr) || addr == 0) return;
+            if (FindWarnAttacker(addr) != null) return;
+            AActor actor = null;
+            try { actor = FindByAddr<AActor>(ownerAddr); } catch { }
+            if (actor == null) { try { actor = Find<AActor>(ownerName); } catch { } }
+            if (actor == null)
+            {
+                if (_directWarnMissLogged < 20)
+                {
+                    _directWarnMissLogged++;
+                    Log("DIRECTWARN no-actor ownerAddr=" + ownerAddr + " owner=" + ShortName(ownerName));
+                }
+                return;
+            }
+            try { if (actor.IsPendingKill) return; } catch { }
+            object comp = FindActorCsComponent(actor, "BUS_SweepCheckHitComp");
+            if (comp == null)
+            {
+                if (_directWarnMissLogged < 20)
+                {
+                    _directWarnMissLogged++;
+                    Log("DIRECTWARN no-comp owner=" + ShortName(objname_safe(actor)));
+                }
+                return;
+            }
+            WarnAttacker wa = new WarnAttacker();
+            wa.Actor = actor;
+            wa.Comp = comp;
+            wa.Addr = addr;
+            wa.Name = ShortName(objname_safe(actor));
+            _warnAttackers.Add(wa);
+            if (_directWarnAttachLogged < 20)
+            {
+                _directWarnAttachLogged++;
+                Log("DIRECTWARN attach owner=" + wa.Name + " addr=" + addr);
+            }
+        }
+
+        private static void RefreshWarnAttackerCache(int now)
+        {
+            if (now - _lastWarnCacheMs < 1000) return;
+            _lastWarnCacheMs = now;
+            // 不主动全表扫描附近角色（那会周期性卡顿）。攻击者是在第一条 Lua BANS 事件
+            // 到达时通过 ownerAddr 加进缓存的；从下一次 notify 开始就能走同帧直读。
+            for (int i = _warnAttackers.Count - 1; i >= 0; i--)
+            {
+                WarnAttacker wa = _warnAttackers[i];
+                bool dead = wa == null || wa.Actor == null || wa.Comp == null;
+                if (!dead)
+                {
+                    try { dead = wa.Actor.IsPendingKill || !wa.Actor.IsValidLowLevel(); } catch { dead = true; }
+                }
+                if (dead) _warnAttackers.RemoveAt(i);
+            }
+            if (_directWarnOwners.Count > 0)
+            {
+                List<string> lost = new List<string>();
+                foreach (string oaddr in _directWarnOwners)
+                {
+                    bool found = false;
+                    for (int j = 0; j < _warnAttackers.Count; j++)
+                    {
+                        if (_warnAttackers[j].Addr.ToString(CultureInfo.InvariantCulture) == oaddr)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) lost.Add(oaddr);
+                }
+                for (int i = 0; i < lost.Count; i++) _directWarnOwners.Remove(lost[i]);
+            }
+        }
+
+        private static int AddDirectWarningConfig(string key, object cfg, WarnAttacker wa)
+        {
+            try
+            {
+                object arrObj = GetMember(cfg, "AttackWarnningCheckShape");
+                if (arrObj == null) return 0;
+                ACharacter ownerChar = wa.Actor as ACharacter;
+                USkeletalMeshComponent ownerMesh = null;
+                try { ownerMesh = GetMember(cfg, "SKComp") as USkeletalMeshComponent; } catch { }
+                if (ownerMesh == null)
+                {
+                    if (ownerChar != null) { try { ownerMesh = ownerChar.Mesh; } catch { } }
+                }
+                UWorld world = _lastWorld;
+                if (world == null) { try { world = wa.Actor.World; } catch { } }
+                if (world == null) return 0;
+                _lastWorld = world;
+                FVector fixedOffset = default(FVector);
+                object offObj = GetMember(cfg, "FixedLocalOffset");
+                if (offObj != null) { try { fixedOffset = (FVector)offObj; } catch { } }
+                string dummy;
+                int before = CountWarningBindings(out dummy);
+                // 配置里的 warning 形状本身可能指向一个动画骨骼；ReadShapesObject 仍按
+                // socket/bone 解析。这里的重点是尽早拿到“激活”的 warning，而不是等到文件事件。
+                // 不覆盖运行时配置已经自带的 shape.SKComp；v1.9.2 的蓝框已按这条路径正常工作。
+                ReadShapesObject(key, arrObj, ownerMesh, world, true, 6000, fixedOffset, null, ownerChar, null);
+                int after = CountWarningBindings(out dummy);
+                return after - before;
+            }
+            catch (Exception e)
+            {
+                if (_directWarnAddedLogged < 40)
+                {
+                    _directWarnAddedLogged++;
+                    Log("DIRECTWARN err " + e.GetType().Name + ": " + e.Message);
+                }
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// v1.9.2：不等 Lua 事件。每帧直接读附近敌人的 BUS_SweepCheckHitComp 当前
+        /// AttackWarningConfigMap；收到就立刻画蓝框，并在配置消失时立刻撤掉。
+        /// 失败/找不到组件时仍走原来的 Lua warning 路径。
+        /// </summary>
+        private static void UpdateDirectWarnings(int now)
+        {
+            try { RefreshWarnAttackerCache(now); } catch { }
+            HashSet<string> active = new HashSet<string>();
+            for (int i = 0; i < _warnAttackers.Count; i++)
+            {
+                WarnAttacker wa = _warnAttackers[i];
+                if (wa == null || wa.Actor == null || wa.Comp == null) continue;
+                try { if (wa.Actor.IsPendingKill) continue; } catch { }
+                object data = null;
+                try { data = GetMember(wa.Comp, "SweepCheckHitData"); } catch { }
+                if (data == null) continue;
+                IDictionary map = null;
+                try { map = GetMember(data, "AttackWarningConfigMap") as IDictionary; } catch { }
+                if (map == null || map.Count == 0) continue;
+                foreach (DictionaryEntry entry in map)
+                {
+                    object cfg = entry.Value;
+                    if (cfg == null) continue;
+                    if (ReadBoolMember(cfg, "bPaused", false)) continue;
+                    string mk = entry.Key == null ? "?" : entry.Key.ToString();
+                    string key = "dw|" + wa.Addr.ToString(CultureInfo.InvariantCulture) + "|" + mk;
+                    active.Add(key);
+                    if (_directWarnActive.Contains(key)) continue;
+                    int added = AddDirectWarningConfig(key, cfg, wa);
+                    if (added > 0)
+                    {
+                        string ownerAddr = wa.Addr.ToString(CultureInfo.InvariantCulture);
+                        if (_directWarnOwners.Add(ownerAddr))
+                        {
+                            RemoveLuaWarnKeysForOwner(ownerAddr);
+                            Log("DIRECTWARN takeover owner=" + wa.Name + " ownerAddr=" + ownerAddr + " key=" + key);
+                        }
+                        _directWarnAddedLogged++;
+                        if (_directWarnAddedLogged <= 40)
+                            Log("DIRECTWARN add key=" + key + " owner=" + wa.Name + " bindings=" + added);
+                    }
+                }
+            }
+            if (_directWarnActive.Count > 0)
+            {
+                List<string> gone = new List<string>();
+                foreach (string k in _directWarnActive)
+                    if (!active.Contains(k)) gone.Add(k);
+                for (int i = 0; i < gone.Count; i++) ClearKey(gone[i]);
+            }
+            _directWarnActive.Clear();
+            foreach (string k in active) _directWarnActive.Add(k);
+        }
+
         private static void UpdateAll()
         {
             // v1.5.1：世界被销毁（切图）时直接丢框，避免对旧 UMG/旧 actor 继续操作
@@ -1195,6 +1478,29 @@ namespace BMWShapeBridge
                 RefreshProjectiles();
             }
 
+            if (_projectileVisibilityDirty)
+            {
+                _projectileVisibilityDirty = false;
+                if (Projectiles.Count > 0)
+                {
+                    // skipDuplicateDamage is decided when a projectile is built. If the
+                    // warning visibility toggles during a volley, rebuild every active
+                    // projectile so the whole volley changes blue/yellow together instead
+                    // of leaving a mix of bullets built under different show_warn values.
+                    foreach (KeyValuePair<string, ProjectileRec> kv in Projectiles)
+                    {
+                        ProjectileRec rec = kv.Value;
+                        if (rec == null || rec.Actor == null || !rec.Actor.IsValidLowLevel() || rec.Actor.IsPendingKill) continue;
+                        ClearKey(rec.Key);
+                        rec.Built = false;
+                        rec.LaserBind = null;
+                        rec.LaserWarnBind = null;
+                        BuildProjectileShapes(rec);
+                    }
+                    Log("PROJ REBUILD showWarn=" + (_showWarn ? 1 : 0));
+                }
+            }
+
             if (now - _lastHpCheck > 500)
             {
                 _lastHpCheck = now;
@@ -1221,6 +1527,7 @@ namespace BMWShapeBridge
                     " skipped=" + _shapesSkipped +
                     " warnEvict=" + _warnEvicted + " warnDrop=" + _warnDropped +
                     " wFail=" + _widgetFailCount + " sockFb=" + _socketFallbackCount +
+                    " sockBone=" + _boneFallbackCount +
                     " memMB=" + (GC.GetTotalMemory(false) / (1024 * 1024)) +
                     " gc=" + GC.CollectionCount(0) +
                     " nativeTicks=" + _nativeTickerTicks);
@@ -1446,7 +1753,6 @@ namespace BMWShapeBridge
                 glowC.A = 0.58f - 0.06f * smooth;
                 glow2C.A = 0.30f - 0.04f * smooth;
                 glow3C.A = 0.14f - 0.02f * smooth;
-
                 float coreThick = b.Thickness * w;
                 if (coreThick < 0.55f) coreThick = 0.55f;
                 float glowThick = coreThick * 2.1f;
@@ -1596,7 +1902,7 @@ namespace BMWShapeBridge
                 }
                 if (kind == "sweep" || kind == "warn")
                 {
-                    AddBans(kind, name, addr, owner, meshName, worldName, worldAddr, meshAddr, dur);
+                    AddBans(kind, name, addr, owner, meshName, worldName, worldAddr, meshAddr, dur, ownerAddr);
                     return;
                 }
                 if (kind == "scan")
@@ -1619,17 +1925,31 @@ namespace BMWShapeBridge
         }
 
         private static void AddBans(string kind, string fullName, string addr, string owner, string meshName,
-                                    string worldName, string worldAddr, string meshAddr, int dur)
+                                    string worldName, string worldAddr, string meshAddr, int dur, string ownerAddr)
         {
             if (IsPlayerName(owner))
             {
                 Log("SKIP player " + kind + " " + fullName);
                 return;
             }
+            try { EnsureWarnAttacker(ownerAddr, owner); } catch { }
             if (kind != "sweep")
             {
                 _lastWarnKey = fullName;
                 _lastWarnAtMs = Environment.TickCount;
+                if (!string.IsNullOrEmpty(ownerAddr))
+                {
+                    if (_directWarnOwners.Contains(ownerAddr))
+                    {
+                        if (_monitorEnabled && _directWarnSkipLogged < 30)
+                        {
+                            _directWarnSkipLogged++;
+                            Log("DIRECTWARN skip-lua " + ShortName(fullName) + " ownerAddr=" + ownerAddr);
+                        }
+                        return;
+                    }
+                    RegisterLuaWarnKey(ownerAddr, fullName);
+                }
             }
 
             USkeletalMeshComponent mesh = FindByAddr<USkeletalMeshComponent>(meshAddr);
@@ -1639,6 +1959,8 @@ namespace BMWShapeBridge
             if (world != null) _lastWorld = world;
 
             ClearKey(fullName);
+            AActor ownerActor = ResolveOwnerActor(ownerAddr, owner);
+            ACharacter ownerChar = ownerActor as ACharacter;
 
             if (kind == "sweep")
             {
@@ -1651,7 +1973,17 @@ namespace BMWShapeBridge
                         " filter=" + (int)sweep.HitCheckConf.ResultFilterType);
                 }
                 catch { }
-                ReadSweepShapes(fullName, sweep, mesh, world, dur);
+                int weaponIndex = -1;
+                try { weaponIndex = sweep.WeaponIndex; } catch { }
+                USkeletalMeshComponent weaponMesh = ResolveWeaponMesh(ownerActor, weaponIndex);
+                if (weaponMesh != null && _weaponMeshLogged < 20)
+                {
+                    _weaponMeshLogged++;
+                    Log("SWEEP WEAPON " + ShortName(fullName) + " wi=" + weaponIndex +
+                        " mesh=" + ShortName(objname_safe(weaponMesh)) +
+                        " owner=" + ShortName(objname_safe(ownerActor)));
+                }
+                ReadSweepShapes(fullName, sweep, mesh, world, dur, ownerChar, weaponMesh);
                 return;
             }
 
@@ -1662,7 +1994,25 @@ namespace BMWShapeBridge
             object offObj = GetMember(obj, "AttackWarnningFixedLocalOffset");
             if (offObj != null) { try { fixedOffset = (FVector)offObj; } catch { } }
             List<FTransform> preWarn = ReadPreTransformList(GetMember(obj, "AttackWarnningCheckPreTransformMap"), "warn");
-            ReadShapesObject(fullName, arrObj, mesh, world, true, dur, fixedOffset, preWarn);
+            int warnWeaponIndex = -1;
+            object warnWiObj = GetMember(obj, "WeaponIndex");
+            if (warnWiObj != null) { try { warnWeaponIndex = Convert.ToInt32(warnWiObj); } catch { } }
+            USkeletalMeshComponent warnWeaponMesh = ResolveWeaponMesh(ownerActor, warnWeaponIndex);
+            if (warnWeaponMesh != null && _weaponMeshLogged < 20)
+            {
+                _weaponMeshLogged++;
+                Log("WARN WEAPON " + ShortName(fullName) + " wi=" + warnWeaponIndex +
+                    " mesh=" + ShortName(objname_safe(warnWeaponMesh)) +
+                    " owner=" + ShortName(objname_safe(ownerActor)));
+            }
+            ReadShapesObject(fullName, arrObj, mesh, world, true, dur, fixedOffset, preWarn, ownerChar, warnWeaponMesh);
+            if (_monitorEnabled)
+            {
+                string dummy;
+                int wc = CountWarningBindings(out dummy);
+                Log("MON WARN ADD " + ShortName(fullName) + " duration=" + dur +
+                    " warnCnt=" + wc + " bindings=" + Bindings.Count);
+            }
         }
 
         private static List<FTransform> ReadPreTransformList(object mapObj, string tag)
@@ -1683,7 +2033,8 @@ namespace BMWShapeBridge
             catch { return null; }
         }
 
-        private static void ReadSweepShapes(string key, BANS_GSSweepCheck sweep, USkeletalMeshComponent mesh, UWorld world, int dur)
+        private static void ReadSweepShapes(string key, BANS_GSSweepCheck sweep, USkeletalMeshComponent mesh, UWorld world, int dur,
+                                            ACharacter ownerChar, USkeletalMeshComponent weaponMesh)
         {
             try
             {
@@ -1691,6 +2042,19 @@ namespace BMWShapeBridge
                 if (arr == null) { Log("sweep arr=null " + key); return; }
                 List<FUStCheckShape> shapes = arr.ToList();
                 if (shapes == null) return;
+                int physicalBodyCount = 0;
+                for (int i = 0; i < shapes.Count; i++)
+                {
+                    string sock = null;
+                    try { sock = shapes[i].SocketName.ToString(); } catch { }
+                    if (IsPhysicalBodySocket(sock)) physicalBodyCount++;
+                }
+                bool physicalBodyList = physicalBodyCount > 0;
+                if (physicalBodyList && !_showBpod && _physBodySkipLogged < 80)
+                {
+                    _physBodySkipLogged++;
+                    Log("SKIP PHYS-BODY SWEEP " + ShortName(key) + " total=" + shapes.Count + " pb=" + physicalBodyCount);
+                }
                 List<FTransform> pre = ReadPreTransformList(GetMember(sweep, "SweepCheckPreTransformMap"), "sweep");
                 if (shapes.Count > MAX_SWEEP_SHAPES_PER_NOTIFY)
                     Log("SWEEP SHAPE TRUNC " + ShortName(key) + " total=" + shapes.Count + " keep=" + MAX_SWEEP_SHAPES_PER_NOTIFY);
@@ -1699,15 +2063,66 @@ namespace BMWShapeBridge
                     FUStCheckShape s = shapes[i];
                     USkeletalMeshComponent shapeMesh = null;
                     try { shapeMesh = s.SKComp; } catch { }
+                    string socketName = null;
+                    try { socketName = s.SocketName.ToString(); } catch { }
+                    if (physicalBodyList && !_showBpod && IsPhysicalBodyListChild(socketName)) continue;
                     FVector? pp = (pre != null && i < pre.Count) ? pre[i].Translation : (FVector?)null;
-                    AddShape(key, s.Radius, s.SocketName.ToString(), s.IsCapsuleShape, s.Scale, s.Rotation,
-                             default(FVector), shapeMesh, mesh, world, false, dur, pp);
+                    AddShape(key, s.Radius, socketName, s.IsCapsuleShape, s.Scale, s.Rotation,
+                             default(FVector), shapeMesh, mesh, world, false, dur, pp, weaponMesh);
                 }
+                // 同 WrapCheckShapeList：SweepCheckShapeExtend 里的 ID 还会额外生成若干
+                // 球形状（WeaponIndex>=0 时同样挂到武器 Mesh 上）。
+                try
+                {
+                    TArrayReadWrite<int> extArr = sweep.SweepCheckShapeExtend;
+                    if (extArr != null)
+                    {
+                        List<int> ext = extArr.ToList();
+                        if (ext != null && ext.Count > 0)
+                        {
+                            Type dbType = BGUFunctionLibraryCS_BgwType();
+                            MethodInfo getDesc = dbType == null ? null :
+                                dbType.GetMethod("GetSweepCheckDesc", BindingFlags.Public | BindingFlags.Static);
+                            int extAdded = 0;
+                            for (int i = 0; i < ext.Count && i < 16; i++)
+                            {
+                                object desc = null;
+                                if (getDesc != null) { try { desc = getDesc.Invoke(null, new object[] { ext[i] }); } catch { } }
+                                if (desc == null) continue;
+                                object rObj = GetMember(desc, "Radius");
+                                object snObj = GetMember(desc, "SocketName");
+                                if (rObj == null || snObj == null) continue;
+                                float r = 0f;
+                                try { r = Convert.ToSingle(rObj, CultureInfo.InvariantCulture); } catch { }
+                                string sn = snObj.ToString();
+                                if (r <= 0.01f || string.IsNullOrEmpty(sn)) continue;
+                                if (physicalBodyList && !_showBpod && IsPhysicalBodyListChild(sn)) continue;
+                                AddShape(key + ":" + ext[i], r, sn, false, default(FVector), default(FVector),
+                                         default(FVector), null, mesh, world, false, dur, null, weaponMesh);
+                                extAdded++;
+                            }
+                            if (_weaponMeshLogged < 20 && extAdded > 0)
+                            {
+                                _weaponMeshLogged++;
+                                Log("SWEEP EXTEND " + ShortName(key) + " count=" + extAdded);
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
             catch (Exception e) { Log("sweep read " + e.GetType().Name + ": " + e.Message); }
         }
 
-        private static void ReadShapesObject(string key, object arrObj, USkeletalMeshComponent mesh, UWorld world, bool warning, int dur, FVector fixedOffset, List<FTransform> pre = null)
+        private static Type BGUFunctionLibraryCS_BgwType()
+        {
+            try { return typeof(BGUFunctionLibraryCS).Assembly.GetType("b1.BGW_GameDB"); }
+            catch { return null; }
+        }
+
+        private static void ReadShapesObject(string key, object arrObj, USkeletalMeshComponent mesh, UWorld world, bool warning, int dur,
+                                             FVector fixedOffset, List<FTransform> pre = null,
+                                             ACharacter ownerChar = null, USkeletalMeshComponent weaponMesh = null)
         {
             try
             {
@@ -1720,17 +2135,35 @@ namespace BMWShapeBridge
                 }
                 if (list == null) { Log("warn not enumerable " + key); return; }
 
+                List<object> shapeList = new List<object>();
+                foreach (object so in list) shapeList.Add(so);
+                int physicalBodyCount = 0;
+                for (int i = 0; i < shapeList.Count; i++)
+                {
+                    object sn0 = GetField(shapeList[i].GetType(), shapeList[i], "SocketName");
+                    if (IsPhysicalBodySocket(sn0 == null ? null : sn0.ToString())) physicalBodyCount++;
+                }
+                bool physicalBodyList = physicalBodyCount > 0;
+                if (physicalBodyList && !_showBpod && _physBodySkipLogged < 80)
+                {
+                    _physBodySkipLogged++;
+                    Log("SKIP PHYS-BODY WARN " + ShortName(key) + " total=" + shapeList.Count + " pb=" + physicalBodyCount);
+                }
+
                 int n = 0;
-                foreach (object shape in list)
+                int sourceIndex = 0;
+                foreach (object shape in shapeList)
                 {
                     if (n >= MAX_WARN_SHAPES_PER_NOTIFY)
                     {
                         Log("WARN SHAPE TRUNC " + ShortName(key) + " keep=" + MAX_WARN_SHAPES_PER_NOTIFY);
                         break;
                     }
+                    int idx = sourceIndex++;
                     Type st = shape.GetType();
                     float radius = Convert.ToSingle(GetField(st, shape, "Radius"));
                     object sn = GetField(st, shape, "SocketName");
+                    if (physicalBodyList && !_showBpod && IsPhysicalBodyListChild(sn == null ? null : sn.ToString())) continue;
                     bool capsule = false;
                     object capObj = GetField(st, shape, "IsCapsuleShape");
                     if (capObj != null) { try { capsule = Convert.ToBoolean(capObj); } catch { } }
@@ -1743,9 +2176,9 @@ namespace BMWShapeBridge
                     USkeletalMeshComponent shapeMesh = null;
                     object smObj = GetField(st, shape, "SKComp");
                     if (smObj != null) { try { shapeMesh = smObj as USkeletalMeshComponent; } catch { } }
-                    FVector? pp = (pre != null && n < pre.Count) ? pre[n].Translation : (FVector?)null;
+                    FVector? pp = (pre != null && idx < pre.Count) ? pre[idx].Translation : (FVector?)null;
                     AddShape(key, radius, sn == null ? "?" : sn.ToString(), capsule, scale, shapeRot,
-                             fixedOffset, shapeMesh, mesh, world, warning, dur, pp);
+                             fixedOffset, shapeMesh, mesh, world, warning, dur, pp, weaponMesh);
                     n++;
                 }
                 if (n == 0) Log("WARN EMPTY " + ShortName(key));
@@ -1766,15 +2199,272 @@ namespace BMWShapeBridge
             return null;
         }
 
+        private static bool HasSocketOrBone(USkeletalMeshComponent mesh, FName socket, out bool isBone)
+        {
+            isBone = false;
+            if (mesh == null) return false;
+            try { if (mesh.DoesSocketExist(socket)) return true; } catch { }
+            // v1.9.0：BANS 的 SocketName 来自 GetSocketCompTransformByTime ->
+            // Montage/Sequence_GetBoneTransformCS，Hit_Weapon_*/Hit_Axe_*/Hit_0* 这些名字是骨骼，
+            // 不是 socket。只查 DoesSocketExist 会把整组黄框（有时蓝 warning）静默丢掉。
+            try
+            {
+                if (mesh.GetBoneIndex(socket) >= 0)
+                {
+                    isBone = true;
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                if (!_boneIndexErrLogged)
+                {
+                    _boneIndexErrLogged = true;
+                    Log("BONEIDX FAIL " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+            return false;
+        }
+
+        private static bool IsEnemyHitReactionKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            return key.IndexOf("_bh_", StringComparison.OrdinalIgnoreCase) >= 0
+                || key.IndexOf("/Behit/", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsBodyVolumeSocket(string socket)
+        {
+            if (string.IsNullOrEmpty(socket)) return false;
+            if (socket.Equals("Root", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.Equals("BPOD", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.Equals("pelvis", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("PB_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("Hit_Body", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("Hit_Head", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("Hit_Neck", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("Hit_Chest", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("bodypart_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (socket.StartsWith("spine", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static bool IsPhysicalBodySocket(string socket)
+        {
+            return !string.IsNullOrEmpty(socket)
+                && socket.StartsWith("PB_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsPhysicalBodyListChild(string socket)
+        {
+            if (string.IsNullOrEmpty(socket)) return false;
+            return IsPhysicalBodySocket(socket)
+                || socket.StartsWith("Hit_Body", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string BoneMatches(USkinnedMeshComponent mesh, string socket, int max)
+        {
+            try
+            {
+                int n = mesh.GetNumBones();
+                if (n <= 0) return "n=" + n;
+                if (n > 5000) return "n=" + n + "(skip)";
+                string prefix = socket;
+                int us = socket.LastIndexOf('_');
+                if (us > 0) prefix = socket.Substring(0, us);
+                StringBuilder sb = new StringBuilder();
+                int found = 0;
+                for (int i = 0; i < n && found < max; i++)
+                {
+                    string bn = "";
+                    try { bn = mesh.GetBoneName(i).ToString(); } catch { continue; }
+                    if (bn.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (found > 0) sb.Append(',');
+                        sb.Append(bn);
+                        found++;
+                    }
+                }
+                if (found == 0) return "n=" + n + " none";
+                return "n=" + n + " " + sb.ToString();
+            }
+            catch (Exception e) { return "err:" + e.GetType().Name; }
+        }
+
+        // v1.9.1：Hit_Weapon_*/Hit_0* 既不是 socket 也不是 mesh 骨骼时，打一次组件清单。
+        // 目的：确认它们到底在哪个 mesh / child actor / 静态武器上，再决定是否走动画骨骼 transform。
+        private static void LogMissingSocketDiag(string key, string socket, float radius,
+            USkeletalMeshComponent shapeMesh, USkeletalMeshComponent ownerMesh, USkeletalMeshComponent curMesh)
+        {
+            if (_missingDiagCount >= 80) return;
+            string tag = ShortName(key) + "|" + socket;
+            if (!_missingDiagSeen.Add(tag)) return;
+            _missingDiagCount++;
+            try
+            {
+                Log("MISS DIAG " + ShortName(key) + " sock=" + socket +
+                    " r=" + radius.ToString("F0", CultureInfo.InvariantCulture) +
+                    " shapeMesh=" + (shapeMesh == null ? "-" : ShortName(objname_safe(shapeMesh))) +
+                    " ownerMesh=" + (ownerMesh == null ? "-" : ShortName(objname_safe(ownerMesh))) +
+                    " curMesh=" + (curMesh == null ? "-" : ShortName(objname_safe(curMesh))));
+                AActor ownerActor = null;
+                if (curMesh != null) ownerActor = curMesh.GetOwner();
+                if (ownerActor == null && ownerMesh != null) ownerActor = ownerMesh.GetOwner();
+                if (ownerActor == null && shapeMesh != null) ownerActor = shapeMesh.GetOwner();
+                if (ownerActor == null) return;
+                List<UActorComponent> comps = GetActorComponents(ownerActor);
+                Log("MISS ACTOR " + ShortName(objname_safe(ownerActor)) + " comps=" + comps.Count);
+                FName fname = new FName(socket);
+                for (int i = 0; i < comps.Count; i++)
+                {
+                    UActorComponent c = comps[i];
+                    USkinnedMeshComponent sk = c as USkinnedMeshComponent;
+                    if (sk != null)
+                    {
+                        int nb = -1;
+                        bool hasS = false;
+                        int bi = -2;
+                        try { nb = sk.GetNumBones(); } catch { }
+                        try { hasS = sk.DoesSocketExist(fname); } catch { }
+                        try { bi = sk.GetBoneIndex(fname); } catch { }
+                        Log("MISS SK #" + i + " " + ShortName(objname_safe(sk)) +
+                            " bones=" + nb + " sock=" + (hasS ? 1 : 0) + " boneIdx=" + bi +
+                            " matches=" + BoneMatches(sk, socket, 6));
+                        continue;
+                    }
+                    USceneComponent sc = c as USceneComponent;
+                    if (sc != null)
+                    {
+                        bool hasS = false;
+                        try { hasS = sc.DoesSocketExist(fname); } catch { }
+                        if (hasS) Log("MISS SCENE SOCKET #" + i + " " + ShortName(objname_safe(sc)));
+                    }
+                }
+                // 只在前几条缺失上扫附近 actor，防止把可能挂在武器 actor / child actor 上的
+                // Hit_Weapon_* 漏掉；每帧不做，也不在正常路径做。
+                if (_missingDiagCount <= 4)
+                {
+                    FVector ol;
+                    try { ol = ownerActor.GetActorLocation(); } catch { ol = default(FVector); }
+                    int actors = 0;
+                    TObjectIterator<AActor> all = UObject.GetObjects<AActor>(
+                        EObjectFlags.NoFlags, true, EInternalObjectFlags.None);
+                    foreach (AActor a in all)
+                    {
+                        if (a == null || a.IsPendingKill || a == ownerActor) continue;
+                        FVector al;
+                        try { al = a.GetActorLocation(); } catch { continue; }
+                        float dx = (float)(al.mX - ol.mX);
+                        float dy = (float)(al.mY - ol.mY);
+                        float dz = (float)(al.mZ - ol.mZ);
+                        if (dx * dx + dy * dy + dz * dz > 2000f * 2000f) continue;
+                        actors++;
+                        List<UActorComponent> acs2 = GetActorComponents(a);
+                        for (int j = 0; j < acs2.Count; j++)
+                        {
+                            USkinnedMeshComponent sk2 = acs2[j] as USkinnedMeshComponent;
+                            if (sk2 != null)
+                            {
+                                bool hasSocket2 = false;
+                                int boneIdx2 = -2;
+                                try { hasSocket2 = sk2.DoesSocketExist(fname); } catch { }
+                                try { boneIdx2 = sk2.GetBoneIndex(fname); } catch { }
+                                if (hasSocket2 || boneIdx2 >= 0)
+                                    Log("MISS NEAR ACTOR " + ShortName(objname_safe(a)) +
+                                        " comp=" + ShortName(objname_safe(sk2)) +
+                                        " sock=" + (hasSocket2 ? 1 : 0) + " boneIdx=" + boneIdx2 +
+                                        " matches=" + BoneMatches(sk2, socket, 6));
+                            }
+                            else
+                            {
+                                USceneComponent sc2 = acs2[j] as USceneComponent;
+                                if (sc2 == null) continue;
+                                bool hasSocket2 = false;
+                                try { hasSocket2 = sc2.DoesSocketExist(fname); } catch { }
+                                if (hasSocket2)
+                                    Log("MISS NEAR ACTOR " + ShortName(objname_safe(a)) +
+                                        " scene=" + ShortName(objname_safe(sc2)));
+                            }
+                        }
+                    }
+                    Log("MISS NEAR SCAN actors=" + actors + " sock=" + socket);
+                }
+                // 这些名字如果不是 mesh 上的 socket/bone，游戏实际用 Montage_GetBoneTransform
+                // 从动画骨骼取位置。这里试一次动画解析，确认它是否认得这个名字。
+                try
+                {
+                    ACharacter ach = ownerActor as ACharacter;
+                    UAnimMontage cm = ach != null ? ach.GetCurrentMontage() : null;
+                    UAnimInstance ai = ownerMesh != null ? ownerMesh.GetAnimInstance() : null;
+                    if (cm != null && ai != null)
+                    {
+                        float pos = ai.Montage_GetPosition(cm);
+                        FTransform tr = UGSE_AnimFuncLib.Montage_GetBoneRelativeTransformCS(
+                            cm, pos, fname, default(FName), false);
+                        Log("MISS ANIM montage=" + ShortName(objname_safe(cm)) +
+                            " pos=" + pos.ToString("F3", CultureInfo.InvariantCulture) +
+                            " loc=" + Fmt(tr.Translation) + " sock=" + socket);
+                    }
+                    else
+                    {
+                        Log("MISS ANIM unavailable char=" + (ach != null ? 1 : 0) +
+                            " montage=" + (cm != null ? 1 : 0) + " animInst=" + (ai != null ? 1 : 0));
+                    }
+                }
+                catch (Exception e) { Log("MISS ANIM ERR " + e.GetType().Name + ": " + e.Message); }
+            }
+            catch (Exception e) { Log("MISS DIAG ERR " + e.GetType().Name + ": " + e.Message); }
+        }
+
         private static void AddShape(string key, float radius, string socket, bool capsule, FVector scale,
                                       FVector shapeRot, FVector fixedOffset,
                                       USkeletalMeshComponent shapeMesh, USkeletalMeshComponent ownerMesh,
-                                      UWorld world, bool warning, int dur, FVector? prePos = null)
+                                      UWorld world, bool warning, int dur, FVector? prePos = null,
+                                      USkeletalMeshComponent fallbackMesh = null)
         {
             if (world == null) return;
             if (radius < 0f) radius = -radius;
-            bool isBox = !capsule && (Math.Abs(scale.mX) > 0.01f || Math.Abs(scale.mY) > 0.01f || Math.Abs(scale.mZ) > 0.01f);
+            // BANS shape 的类型只有 SphereShape(2)/CapsuleShape(3)，由 IsCapsuleShape 决定；
+            // Scale=(1,1,1) 是 warning 数据里的默认值，不是 1cm 盒子尺寸。
+            // 之前把非零 Scale 当 Box 用，PD_* 的闪身判定框全被画成 1cm 小盒子而看不见。
+            bool isBox = !warning && !capsule &&
+                (Math.Abs(scale.mX) > 0.01f || Math.Abs(scale.mY) > 0.01f || Math.Abs(scale.mZ) > 0.01f);
             if (!isBox && !capsule && radius <= 0.01f) return;
+            if (!_showBpod && IsPhysicalBodySocket(socket))
+            {
+                if (_physBodySkipLogged < 80)
+                {
+                    _physBodySkipLogged++;
+                    Log("SKIP PB-BODY " + ShortName(key) + " sock=" + socket);
+                }
+                return;
+            }
+            if (!warning)
+            {
+                // 幽魂等怪在 JieZhan/接战 montage 里用 Root 上 r=4000/10000 的 sweep 做触发器；
+                // 它不是攻击判定。别把它画成满屏黄十字（仅过滤非 warning，蓝框预警不动）。
+                if (!string.IsNullOrEmpty(socket) && socket.Equals("Root", StringComparison.OrdinalIgnoreCase)
+                    && radius >= 3000f)
+                {
+                    if (_shapeSkipLogged < 40)
+                    {
+                        _shapeSkipLogged++;
+                        Log("SKIP GIANT-ROOT " + ShortName(key) + " r=" + radius.ToString("F0", CultureInfo.InvariantCulture));
+                    }
+                    return;
+                }
+                // 敌人被击/踉跄 montage 里的 Hit_Head/Hit_Body 等是身体碰撞体积，不是出招框；
+                // 只在 _bh_/Behit montage 里过滤，攻击 montage 的 Hit_Body 攻击判定框保持现状。
+                if (!_showBpod && IsEnemyHitReactionKey(key) && IsBodyVolumeSocket(socket))
+                {
+                    if (_shapeSkipLogged < 40)
+                    {
+                        _shapeSkipLogged++;
+                        Log("SKIP ENEMY-BH " + ShortName(key) + " sock=" + socket);
+                    }
+                    return;
+                }
+            }
 
             USkeletalMeshComponent mesh = null;
             if (shapeMesh != null && shapeMesh.IsValidLowLevel()) mesh = shapeMesh;
@@ -1788,11 +2478,12 @@ namespace BMWShapeBridge
 
             FName fname = new FName(socket);
             bool exists = false;
-            try { exists = mesh.DoesSocketExist(fname); } catch { }
+            bool boneOnly = false;
+            exists = HasSocketOrBone(mesh, fname, out boneOnly);
             if (!exists && ownerMesh != null && ownerMesh != mesh)
             {
                 mesh = ownerMesh;
-                try { exists = mesh.DoesSocketExist(fname); } catch { }
+                exists = HasSocketOrBone(mesh, fname, out boneOnly);
             }
             if (!exists)
             {
@@ -1809,10 +2500,12 @@ namespace BMWShapeBridge
                             USkeletalMeshComponent other = acs[i] as USkeletalMeshComponent;
                             if (other == null || other == mesh) continue;
                             bool has = false;
-                            try { has = other.IsValidLowLevel() && other.DoesSocketExist(fname); } catch { }
+                            bool otherBone = false;
+                            try { has = other.IsValidLowLevel() && HasSocketOrBone(other, fname, out otherBone); } catch { }
                             if (!has) continue;
                             mesh = other;
                             exists = true;
+                            boneOnly = otherBone;
                             _socketFallbackCount++;
                             if (_socketFallbackCount <= 10)
                                 Log("SOCKET FALLBACK " + ShortName(key) + " sock=" + socket + " mesh=" + ShortName(objname_safe(other)));
@@ -1822,10 +2515,33 @@ namespace BMWShapeBridge
                 }
                 catch { }
             }
+            if (!exists && fallbackMesh != null && fallbackMesh != mesh)
+            {
+                bool fbBone = false;
+                bool fbHas = false;
+                try { fbHas = fallbackMesh.IsValidLowLevel() && HasSocketOrBone(fallbackMesh, fname, out fbBone); } catch { }
+                if (fbHas)
+                {
+                    mesh = fallbackMesh;
+                    exists = true;
+                    boneOnly = fbBone;
+                    _socketFallbackCount++;
+                    if (_socketFallbackCount <= 10)
+                        Log("SOCKET FALLBACK WEAPON " + ShortName(key) + " sock=" + socket +
+                            " mesh=" + ShortName(objname_safe(fallbackMesh)));
+                }
+            }
             if (!exists)
             {
                 Log("  socket missing key=" + key + " socket=" + socket);
+                LogMissingSocketDiag(key, socket, radius, shapeMesh, ownerMesh, mesh);
                 return;
+            }
+            if (boneOnly)
+            {
+                _boneFallbackCount++;
+                if (_boneFallbackCount <= 20)
+                    Log("BONE FALLBACK " + ShortName(key) + " sock=" + socket + " mesh=" + ShortName(objname_safe(mesh)));
             }
 
             // v1.8.9：PD_ 实际出现在 AttackWarnningCheckShape 里，是游戏用于蓝框判定/开精闪窗口
@@ -1875,6 +2591,8 @@ namespace BMWShapeBridge
                     " rot=" + shapeRot.mX.ToString("F1", CultureInfo.InvariantCulture) + "," +
                     shapeRot.mY.ToString("F1", CultureInfo.InvariantCulture) + "," +
                     shapeRot.mZ.ToString("F1", CultureInfo.InvariantCulture) +
+                    " shapeMesh=" + (shapeMesh == null ? "-" : ShortName(objname_safe(shapeMesh))) +
+                    " mesh=" + ShortName(objname_safe(mesh)) +
                     " cap=" + capsule);
             }
 
@@ -2043,7 +2761,15 @@ namespace BMWShapeBridge
                 FVector pb = new FVector { mX = c.mX + offB.mX, mY = c.mY + offB.mY, mZ = c.mZ + offB.mZ };
                 AddLinePair(key, pa, pb, world, warning, dur, thick, mesh, socket, offA, offB, null, false, false);
             }
-            catch { }
+            catch (Exception e)
+            {
+                if (warning && _monitorEnabled && _warnLineFailCount < 30)
+                {
+                    _warnLineFailCount++;
+                    Log("WARN LINE FAIL " + ShortName(key) + " sock=" + socket +
+                        " " + e.GetType().Name + ": " + e.Message);
+                }
+            }
         }
 
         private static void AddCompLine(string key, USceneComponent comp, FVector offA, FVector offB,
@@ -2091,7 +2817,15 @@ namespace BMWShapeBridge
                                          USceneComponent comp, bool useComp, bool never)
         {
             if (world == null) return;
-            if (warning && !_showWarn) return;
+            if (warning && !_showWarn)
+            {
+                if (_monitorEnabled && _warnSkipShowCount < 20)
+                {
+                    _warnSkipShowCount++;
+                    Log("WARN SKIP showWarn=0 key=" + ShortName(key));
+                }
+                return;
+            }
             if (!warning && !_showDamage) return;
             if (Bindings.Count >= MAX_BINDINGS)
             {
@@ -2535,6 +3269,21 @@ namespace BMWShapeBridge
             BUS_ProjectileConfigInfoComp cfg = null;
             try { cfg = p.ProjectileConfigInfoComp; } catch { }
             rec.Cfg = cfg;
+            bool sweepFound, sweepValid, sweepEnabled;
+            float sweepDelay;
+            bool sweepReady = ReadBulletSweepGate(p, out sweepFound, out sweepValid, out sweepEnabled, out sweepDelay);
+            if (sweepFound && !sweepReady)
+            {
+                if (!rec.SweepWaitLogged)
+                {
+                    rec.SweepWaitLogged = true;
+                    Log("SWEEP WAIT " + ShortName(rec.Name) +
+                        " valid=" + (sweepValid ? 1 : 0) +
+                        " enable=" + (sweepEnabled ? 1 : 0) +
+                        " delay=" + sweepDelay.ToString("0.00", CultureInfo.InvariantCulture));
+                }
+                return;
+            }
 
             int shapeType = 0;
             bool warning = false;
@@ -2560,20 +3309,37 @@ namespace BMWShapeBridge
             // bHasDmgEffect=false 的子弹不会走 AttackWarningUpdate，因此不画蓝。
             bool dodgeWarning = false;
             bool hasDmgEffect = false;
-            if (warning)
+            if (rec.IsBullet)
             {
-                if (rec.IsBullet)
-                {
-                    hasDmgEffect = ReadBulletHasDmgEffect(p, true);
-                    dodgeWarning = hasDmgEffect;
-                }
-                else if (rec.IsMagicField)
-                {
-                    try { dodgeWarning = cfg != null && cfg.bAttackWarningTriggerPreciseDodge; } catch { }
-                }
+                // Both AttackWarningUpdate and TriggerHitEffectAndPlayFX in the game
+                // treat bHasDmgEffect=false as "this bullet has no damage". Read it
+                // for every bullet, not only warning-enabled ones. Non-damaging
+                // bullets (e.g. BaiYi_03's 50x50x50 Bullet_07 marker) must not be
+                // drawn as yellow damage boxes.
+                hasDmgEffect = ReadBulletHasDmgEffect(p, true);
+                dodgeWarning = warning && hasDmgEffect;
+            }
+            else if (warning && rec.IsMagicField)
+            {
+                try { dodgeWarning = cfg != null && cfg.bAttackWarningTriggerPreciseDodge; } catch { }
             }
             rec.HasDmgEffect = hasDmgEffect;
             rec.DodgeWarning = dodgeWarning;
+            rec.WarningEnabled = warning;
+
+            if (rec.IsBullet && !hasDmgEffect)
+            {
+                if (_noDmgBulletLogged < 40)
+                {
+                    _noDmgBulletLogged++;
+                    Log("SKIP bullet no-dmg " + ShortName(rec.Name));
+                }
+                // Keep it tracked: bHasDmgEffect can be written after the actor is
+                // first seen (SetSweepCheckData runs from Evt_OnProjectileIDChanged).
+                // RefreshProjectiles re-reads the flag and rebuilds on transitions.
+                rec.Built = true;
+                return;
+            }
 
             // v1.8.4：可闪身子弹的 warning 几何与伤害体完全重合时（atk0601/0602 等
             // extend=0、offset=0），原先会先画蓝 warning、再画黄 damage，黄色叠在上面把蓝框盖住。
@@ -2674,6 +3440,52 @@ namespace BMWShapeBridge
                 center = capsule;
                 try { radius = capsule.GetScaledCapsuleRadius(); } catch { }
             }
+
+            // ProjectileCheckShapeType.CustomShape (5): the game has no UBox/USphere/UShape
+            // component for these. Its AttackWarningUpdate builds a Box shape from the custom
+            // StaticMeshComponent's local bounding-box extent. Falling back to actor bounds
+            // includes the projectile's Niagara/FX and draws absurdly huge boxes (BaiYi_03's
+            // multiple wave projectiles were the first obvious case).
+            if (shapeType == 5)
+            {
+                center = null;
+                shape = 0;
+                radius = 0f;
+                extent = default(FVector);
+                UStaticMeshComponent custom = null;
+                try { custom = p.GetCustomCollisionComp(); } catch { }
+                if (custom != null)
+                {
+                    FVector bmin = default(FVector);
+                    FVector bmax = default(FVector);
+                    bool gotBounds = false;
+                    try { custom.GetLocalBounds(out bmin, out bmax); gotBounds = true; } catch { }
+                    if (gotBounds)
+                    {
+                        FVector e = new FVector
+                        {
+                            mX = (float)Math.Abs(bmax.mX - bmin.mX) * 0.5f,
+                            mY = (float)Math.Abs(bmax.mY - bmin.mY) * 0.5f,
+                            mZ = (float)Math.Abs(bmax.mZ - bmin.mZ) * 0.5f
+                        };
+                        if (e.mX > 0.5f || e.mY > 0.5f || e.mZ > 0.5f)
+                        {
+                            center = custom;
+                            extent = e;
+                            shape = 2;
+                        }
+                    }
+                    if (center != null && _customShapeLogged < 20)
+                    {
+                        _customShapeLogged++;
+                        Log("CUSTOM " + ShortName(rec.Name) +
+                            " comp=" + ShortName(objname_safe(custom)) +
+                            " e=" + extent.mX.ToString("F0", CultureInfo.InvariantCulture) + "," +
+                            extent.mY.ToString("F0", CultureInfo.InvariantCulture) + "," +
+                            extent.mZ.ToString("F0", CultureInfo.InvariantCulture));
+                    }
+                }
+            }
             rec.CheckComp = center;
 
             if (rec.BuildAttempts == 0)
@@ -2716,6 +3528,16 @@ namespace BMWShapeBridge
 
             if (center == null)
             {
+                if (shapeType == 5)
+                {
+                    // Never fall back to ActorBounds for CustomShape: those bounds include
+                    // projectile FX and can cover the whole screen. The game's warning box is
+                    // the custom StaticMeshComponent's local bounds.
+                    if (rec.BuildAttempts <= 1) Log("proj custom missing " + rec.Name);
+                    rec.BuildAttempts++;
+                    if (rec.BuildAttempts >= 30) rec.Built = true;
+                    return;
+                }
                 FVector origin = default(FVector);
                 FVector aext = default(FVector);
                 try { p.GetActorBounds(false, out origin, out aext, false); } catch { }
@@ -2974,6 +3796,33 @@ namespace BMWShapeBridge
             return ReadBoolMember(data, "bHasDmgEffect", fallback);
         }
 
+        // BUS_BulletSweepCheckCompImpl.OnTickWithGroup 的真实门控：
+        //   CheckShapeIsValid && EnableSweepCheck && SweepDelayTimer <= 0
+        // 才调用 AttackWarningUpdate / SweepCheckUpdate。SweepDelayTimer 来自
+        // FUStBulletExpandDesc.BulletSweepCheckDelayTime；龙卷风这类先出生、
+        // 后进入伤害/闪身窗口的投射物会先停在延迟计时里。
+        private static bool ReadBulletSweepGate(AActor actor, out bool found, out bool shapeValid,
+                                                out bool enabled, out float delayTimer)
+        {
+            found = false;
+            shapeValid = true;
+            enabled = true;
+            delayTimer = 0f;
+            try
+            {
+                object comp = FindActorCsComponent(actor, "BUS_BulletSweepCheckCompImpl");
+                if (comp == null) return true;
+                object data = GetMember(comp, "BulletSweepCheckData");
+                if (data == null) return true;
+                found = true;
+                shapeValid = ReadBoolMember(data, "CheckShapeIsValid", true);
+                enabled = ReadBoolMember(data, "EnableSweepCheck", true);
+                delayTimer = ReadFloatMember(data, "SweepDelayTimer", 0f);
+                return shapeValid && enabled && delayTimer <= 0f;
+            }
+            catch { return true; }
+        }
+
         private static List<UActorComponent> GetActorComponents(AActor actor)
         {
             List<UActorComponent> list = new List<UActorComponent>();
@@ -3075,6 +3924,28 @@ namespace BMWShapeBridge
                 // 只在 actor 失效/IsDead/projend 时撤框。
                 rec.LastSeen = Environment.TickCount;
                 if (!rec.Built) BuildProjectileShapes(rec);
+                else if (rec.IsBullet)
+                {
+                    // BUC_BulletSweepCheckData.bHasDmgEffect is written by SetSweepCheckData on
+                    // Evt_OnProjectileIDChanged. If we catch the actor immediately at spawn it can
+                    // still be the default false. Reading it only once at build made the bullet's
+                    // warning shape stay yellow forever (dodgeable but no blue box). It is also
+                    // the gate for drawing damage (non-damaging bullets like BaiYi Bullet_07 must
+                    // stay hidden), so re-check it for every bullet.
+                    bool nowHas = ReadBulletHasDmgEffect(rec.Actor, rec.HasDmgEffect);
+                    if (nowHas != rec.HasDmgEffect)
+                    {
+                        if (_projectileReclassLogged < 20)
+                        {
+                            _projectileReclassLogged++;
+                            Log("PROJ RECLASS " + ShortName(rec.Name) +
+                                " dmgEffect=" + (nowHas ? 1 : 0));
+                        }
+                        ClearKey(rec.Key);
+                        rec.Built = false;
+                        BuildProjectileShapes(rec);
+                    }
+                }
 
                 if (rec.LaserBind != null)
                 {
@@ -3473,6 +4344,7 @@ namespace BMWShapeBridge
             // 关卡卸载时不要碰 UMG（控件可能已经跟着页面销毁），只丢引用
             Bindings.Clear();
             Projectiles.Clear();
+            ClearDirectWarnState();
             _bindingCount = 0;
             _wantUpdates = false;
         }
@@ -3482,8 +4354,18 @@ namespace BMWShapeBridge
             for (int i = Bindings.Count - 1; i >= 0; i--) RemoveAt(i);
             Bindings.Clear();
             Projectiles.Clear();
+            ClearDirectWarnState();
             _bindingCount = 0;
             _wantUpdates = false;
+        }
+
+        private static void ClearDirectWarnState()
+        {
+            _warnAttackers.Clear();
+            _directWarnActive.Clear();
+            _directWarnOwners.Clear();
+            _luaWarnKeysByOwner.Clear();
+            _lastWarnCacheMs = 0;
         }
 
         private static string ShortName(string s)

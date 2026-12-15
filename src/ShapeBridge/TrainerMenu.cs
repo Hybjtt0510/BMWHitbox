@@ -623,7 +623,7 @@ namespace BMWShapeBridge
             DrawTextAt(hdc, "Ctrl+Num5 快速值  " + fst, 40, 424, 205, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
             string[] keys = { "F9", "Num5", "Num6", "Ctrl+Alt+F8", "Num1", "Num4 / Ctrl+Num5", "Num.", "Num+ / Num-", "Ctrl+Num1", "Num2 / Num3", "Ctrl+Num3", "Ctrl+Num/" };
-            string[] acts = { "打开 / 关闭菜单", "保持满棍势", "回到预设棍势", "无敌（减伤 100%）", "慢速切换 / 复原", "快速切换", "复原 1.0x", "加速 / 减速", "检测开关", "闪身 / 攻击框", "BPOD 身体框", "暂停 / 恢复" };
+            string[] acts = { "打开 / 关闭菜单", "保持满棍势", "回到预设棍势", "无敌（减伤 100%）", "慢速切换 / 复原", "快速切换", "复原 1.0x", "加速 / 减速", "检测开关", "闪身判定框 / 攻击判定框", "BPOD 身体框", "暂停 / 恢复" };
             for (int i = 0; i < keys.Length; i++)
             {
                 int y = 146 + i * 28;

@@ -2,9 +2,9 @@
 
 > 面向维护本项目的 agent。人类使用说明见 [README.md](README.md)。
 >
-> 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或无蓝框**。
+> 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.5-beta**（测试版 0.5；内部迭代号为 1.8.9）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.6-beta**（测试版 0.6；内部迭代号为 1.9.10）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```text
 UE4SS Lua (src/ShapeBridge/main.lua)
-  hook BANS_GSSweepCheck / BANS_GSAttackWarnning / BANS_GSSpawnBullets / projectile events
+  hook BANS_GSSweepCheck / BANS_GSAttackWarnning / BANS_GSSpawnBullets
         ├─ events.tsv（后台线程可读）
         └─ control.tsv（速度、显示开关、focus_apply_seq 等）
 
@@ -38,6 +38,8 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
   patch 游戏目录模块 IAT 的 QueryPerformanceCounter
   1x：无锁快路径；非 1x：seqlock + 绝对 base 映射
 ```
+
+> v1.9.9 起 Lua 不再注册 `NotifyOnNewObject` 或投射物 actor 的生命周期 hook；投射物由 BANS spawn 即时触发 C# 扫描，另有约 0.5 秒一次的轻量 `scan` 事件补充。不要为了“更及时”把这些高风险 hook 加回来。
 
 关键文件/概念：
 
@@ -61,9 +63,9 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 - `BANS_GSAttackWarnning`：蓝 warning（攻击预警/闪身判定形状）。只有它在玩家位置命中时，玩家侧 `BUS_PreciseDodgeComp` 才会打开精闪窗口。
 - `BANS_GSSweepCheck`：黄 damage（实际受击判定）。
-- `AttackWarnningCheckShape` 里的 `PD_` socket 可能是**真正的 warning 判定形状**，不是预览；`v1.5.4` 一刀切跳过 `PD_` 曾导致黑熊精多段下砸/踩脚无蓝框。当前代码对 warning 照常写 `PD_`，只有非 warning 才跳过。
+- `AttackWarnningCheckShape` 里的 `PD_` socket 可能是**真正的 warning 判定形状**，不是预览；`v1.5.4` 一刀切跳过 `PD_` 曾导致黑熊精多段下砸/踩脚没有闪身判定框。当前代码对 warning 照常写 `PD_`，只有非 warning 才跳过。
 - 空 shape 的 `BANS_GSAttackWarnning` 无法由本 Mod 画出真实几何；只打 `WARN EMPTY`，用 `monitor.on` 确认是否真的开窗。
-- 投射物蓝框：`BGUBulletBaseCS` 在 `bEnableAttackWarning && bHasDmgEffect` 时是蓝；`BGUMagicFieldBaseCS` 只在 `bAttackWarningTriggerPreciseDodge=true` 时是蓝。不要只看单个配置字段。
+- 投射物闪身判定框：`BGUBulletBaseCS` 在 `bEnableAttackWarning && bHasDmgEffect` 时是蓝；`BGUMagicFieldBaseCS` 只在 `bAttackWarningTriggerPreciseDodge=true` 时是蓝。不要只看单个配置字段。
 - 黑熊精的 `socket=BPOD`、`radius>=500` 常驻黄球要过滤，但只过滤非 warning；蓝 warning 不能被吞。
 - 玩家精闪窗口状态：`BUS_PreciseDodgeComp.PreciseDodgeData` 的 `CurrentPreciseDodgeTimeSeconds`（窗口内 >0）。监测以此为准，不用“是否播放了闪身动作”代替。
 
@@ -124,15 +126,15 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ---
 
-## 5. “没有蓝框/失效”的排查顺序
+## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.5-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
-2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开蓝框、游戏是否在前台、`NumLock` 是否打开。
+1. 看启动日志：`init v0.6-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
-5. 颜色来源是否正确：子弹/魔法场规则；不要把魔法场的 `bAttackWarningTriggerPreciseDodge=false` 画蓝；不要把黄框覆盖问题当缺蓝。
+5. 颜色来源是否正确：子弹/魔法场规则；不要把魔法场的 `bAttackWarningTriggerPreciseDodge=false` 画蓝；不要把攻击判定框覆盖问题当成闪身判定框缺失。
 6. 是否被过滤：黑熊 BPOD 只过滤非 warning，其它 Boss 不动；warning 的 `PD_` 不能跳过。
-7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有蓝框”；没有进入窗口不能证明招式实际能闪。
+7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有闪身判定框”；没有进入窗口不能证明招式实际能闪。
 8. 速度/热键无反应：看 `SPEEDHACK install patched=...`、`control.tsv` 的 `global=`、`focus_apply_seq=`、`focus_lock=`；F9 命令走 `menu_cmd.txt` 的 seq，被测试宿主推高后会被忽略。
 
 不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
@@ -170,7 +172,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.5-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.6-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -179,7 +181,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 
 - 多段招式只会在实际播放的动画段触发对应 Notify；没触发不等于 Mod 丢框。
 - 一些 warning 的 shape 列表在游戏数据里为空（黑熊 `Atk_Fast_02` 的若干段、`FireWind` 的若干段等）；不要补假框。
-- 黑熊精 `BPOD` 常驻黄框是有意被过滤的；其它 Boss 的 BPOD 不要一起隐藏。
+- 黑熊精 `BPOD` 常驻攻击判定框是有意被过滤的；其它 Boss 的 BPOD 不要一起隐藏。
 - 部分 Boss/全部招式和全部 UI 的时间倍率尚未逐一验证。
 - 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
@@ -194,4 +196,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - [ ] `dist/` 文件与源码版本一致
 - [ ] 没有提交日志、个人路径、游戏 DLL、token、临时 profile/cookie
 - [ ] 若涉及 UI/布局修改，先记录“未实机验证”
-- [ ] 用户已在实机确认关键场景（蓝框/热键/速度）后，才把发布说明写成“已验证”
+- [ ] 用户已在实机确认关键场景（闪身判定框/热键/速度）后，才把发布说明写成“已验证”
