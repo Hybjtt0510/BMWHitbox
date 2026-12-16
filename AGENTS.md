@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.7-beta**（测试版 0.7；内部迭代号为 1.9.10，含 2026-12-16 补充）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.8-beta**（测试版 0.8；内部迭代号为 1.11.0）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -32,7 +32,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
   PollLoop（后台）：读 events.tsv -> 入队
   游戏线程 native ticker：消费事件、读 control.tsv、更新 UMG
   菜单线程（Win32）：F9 面板，只改自身状态 / 写 menu_cmd.txt
-  读取玩家属性并写 Pevalue/DmgDef（游戏线程）
+  读取玩家属性并写 Pevalue / ImmueDamage / ImmueStiff 等（游戏线程）
 
 原生 BMWSpeed.dll（src/Speed/BMWSpeed.cpp）
   patch 游戏目录模块 IAT 的 QueryPerformanceCounter
@@ -71,6 +71,9 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 投射物闪身判定框：`BGUBulletBaseCS` 在 `bEnableAttackWarning && bHasDmgEffect` 时是蓝；`BGUMagicFieldBaseCS` 只在 `bAttackWarningTriggerPreciseDodge=true` 时是蓝。不要只看单个配置字段。
 - 黑熊精的 `socket=BPOD`、`radius>=500` 常驻黄球要过滤，但只过滤非 warning；蓝 warning 不能被吞。
 - 玩家精闪窗口状态：`BUS_PreciseDodgeComp.PreciseDodgeData` 的 `CurrentPreciseDodgeTimeSeconds`（窗口内 >0）。监测以此为准，不用“是否播放了闪身动作”代替。
+- 真实无敌：`EBGUSimpleState.ImmueDamage(1)`。`DmgDef=10000` 实际只到约 80% 减伤，v1.11.0 已删除自定义减伤输入和 DmgDef 写入；不要回退到改减伤数值来“无敌”。
+- 霸体：`EBGUSimpleState.ImmueStiff(17)`；写入 `Tenacity=99` 后读回仍为 0，不要回退到 Tenacity。每 50ms 检查并补齐，关闭时只移除本 Mod 自己加的状态。
+- 四判定开关：`control.tsv` 的 `judge_up` / `judge_down` / `judge_left` / `judge_right`；上=识破、下=退寸、左=翻滚必闪身、右=定身必瞬击。C# 只在对应开关打开时启用规则。
 
 ---
 
@@ -106,6 +109,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 真实时间用 `ntdll!NtQueryPerformanceCounter`；不要调用被钩住的 QPC 原函数。速度切换只由写锁串行化。
 - `BMWSpeed.cpp` 文件保持 **ASCII 注释**，MSVC 默认代码页 936，UTF-8 中文注释曾导致编译错误。
 - 钩子安装返回 0 时，C# 只能回退 `SetGlobalTimeDilation`；不要在 1x 默认碰时间膨胀。
+- 检测到暂停菜单、退出菜单或游戏线程 >1s 无 tick 时，C# 先把 QPC 回 1x，并通过 `menu_cmd.txt` 让 Lua 状态也回 1x；这是防止时钟残留的安全行为，不要当故障删掉。日志 `GAME PAUSE`、`SPEED SAFE request/ack`。
 
 ### 3.5 加载器/安装
 
@@ -126,12 +130,13 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - UMG 预创建/缓存、F9 双缓冲和“只在值变化时重绘”不要轻易删掉，这些是首帧/菜单卡顿的修复。
 - 精确窗口监测（`monitor.on`）会在游戏线程按约 15ms 反射读取属性；只在排查时开启，测完删除该文件并重启。
 - 复杂调试日志（`STAT`、`PERF`、`MON`）比静默更昂贵；需要排查时保留，不要长期加更高频的逐帧输出。
+- 高频几何日志默认关闭；需要时创建 `perf.on` / `diag.on`，测完删除。`perf.on` 输出 `PERF` / `COST`，`diag.on` 输出 10Hz 几何日志、开销较高。
 
 ---
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.7-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+1. 看启动日志：`init v0.8-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -140,6 +145,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有闪身判定框”；没有进入窗口不能证明招式实际能闪。
 8. 速度/热键无反应：看 `SPEEDHACK install patched=...`、`control.tsv` 的 `global=`、`focus_apply_seq=`、`focus_lock=`；F9 命令走 `menu_cmd.txt` 的 seq，被测试宿主推高后会被忽略。
 9. 技能效果范围（闪电等）：看 `bridge.log` 的 `SKILLTRIGGER` / `SKILLRANGE unsupported`；没有 `SKILLTRIGGER` 是 notify 没触发，`unsupported` 是范围类型没覆盖。
+10. 真实无敌 / 霸体 / 四判定：看 `bridge.log` 的 `INVINCIBLE immune=`、`POISE add ImmueStiff` / `POISE immuneStiff=`、`JUDGE` 行，以及 `control.tsv` 的 `invincible` / `poise` / `judge_*`；这些功能依赖游戏内部字段，游戏更新后可能失效。
 
 不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
 
@@ -176,7 +182,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.7-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.8-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -189,6 +195,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 部分 Boss/全部招式和全部 UI 的时间倍率尚未逐一验证。
 - 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
 - SkillEffect 范围目前仅覆盖 `AnnularSector` / `Circle`；其它 `RangeType` 只记录 `SKILLRANGE unsupported`，不要凭 Boss 名 / EffectID 补几何。
+- v1.11.0 的 `ImmueStiff(17)` 霸体、F9 的 Esc 关闭和四箭头判定仍以实机结果为准；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
 

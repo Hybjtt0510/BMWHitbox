@@ -1,10 +1,10 @@
 --[[
-BMWHitbox / BMWNativeObserver  v0.7-beta
+BMWHitbox / BMWNativeObserver  v0.8-beta
   ------------------------------------------------------------------
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
     2) 全局倍速（QPC speedhack，菜单/败阵/过场/UI 都走同一时钟）
-    3) 热键与菜单控制（速度、显示开关、棍势、无敌）
+    3) 热键与菜单控制（速度、显示开关、棍势、无敌、霸体、四判定）
 
   热键（v1.7.2 小键盘；NumLock 必须开）：
     Ctrl+Num1          Mod 总开关（默认关）：开=注册判定 hook，关=注销 hook 不再检测
@@ -14,12 +14,14 @@ BMWHitbox / BMWNativeObserver  v0.7-beta
     Num4               快速预设切换；再按一次回原速（默认 10x，F9 可改）
     Num5               保持满棍势 开关（风灵“无限棍势”对应；C# 每 50ms 补满）
     Num6               一次性回到预设棍势（预设值由 F9 的“棍势 应用”保存）
+    Num7               霸体（ImmueStiff 免疫硬直）开关
+    ↑ / ↓ / ← / →      四判定开关：识破 / 退寸 / 翻滚必闪身 / 定身必瞬击
     Ctrl+Num5          快速预设切换（向风灵看齐，与 Num4 同功能）
     Num+ / Num-        全局加速 / 减速（每次 x2 / ÷2）
     Num.               复原：倍速回 1.0x（必需键，任何时候都有效）
     Ctrl+Num.          全部重置（速度 + 角色 custom 清 1.0）
-    F9                 呼出 C# 浮窗菜单（可手动输入棍势/攻击/伤害减免/速度，编辑 Num1/Ctrl+Num5 速度预设，切换满棍势/无敌）
-    Ctrl+Alt+F8        无敌（伤害减免 100%）开关，故意放远
+F9                 呼出 C# 浮窗菜单（Esc 也可关闭；可手动输入棍势/攻击/速度，编辑 Num1/Ctrl+Num5 速度预设，切换满棍势/无敌/霸体）
+    Ctrl+Alt+F8        真实无敌（ImmueDamage，免伤）开关，故意放远
     Ctrl+Num3          BPOD/身体框开关（不常用）
     Ctrl+Num/          暂停 / 恢复（不常用）
 
@@ -186,7 +188,12 @@ local State = {
     sfx_seq = 0,              -- C# 侧的音效序号
     sfx_kind = "off",         -- "on" / "off"
     focus_lock = false,       -- v1.7.2：保持满棍势（C# 每 50ms 补满 Pevalue）
-    invincible = false,       -- v1.7.2：伤害减免 100%（C# 写 DmgDef）
+    invincible = false,       -- v1.10.0：真实免伤（C# 加 ImmueDamage；不再写 DmgDef）
+    poise = false,            -- v1.10.0/v1.11.0：霸体（C# 用 ImmueStiff(17) 免疫硬直）
+    judge_up = false,         -- v1.11.0：↑ 识破必成功
+    judge_down = false,       -- ↓ 退寸必成功
+    judge_left = false,       -- ← 翻滚必闪身
+    judge_right = false,      -- → 定身必瞬击
     focus_apply_seq = 0,      -- v1.8.9：Num6 -> C# 应用已保存的预设棍势
     menu_cmd_seq = 0,         -- C# 浮窗 -> Lua 的命令序号
     slow_back = nil,          -- Num1 进入慢速前的速度
@@ -667,6 +674,11 @@ local function write_control()
         f:write(string.format("sfx_kind=%s\n", State.sfx_kind or "off"))
         f:write(string.format("focus_lock=%d\n", State.focus_lock and 1 or 0))
         f:write(string.format("invincible=%d\n", State.invincible and 1 or 0))
+        f:write(string.format("poise=%d\n", State.poise and 1 or 0))
+        f:write(string.format("judge_up=%d\n", State.judge_up and 1 or 0))
+        f:write(string.format("judge_down=%d\n", State.judge_down and 1 or 0))
+        f:write(string.format("judge_left=%d\n", State.judge_left and 1 or 0))
+        f:write(string.format("judge_right=%d\n", State.judge_right and 1 or 0))
         f:write(string.format("focus_apply_seq=%d\n", State.focus_apply_seq or 0))
         f:write(string.format("slow_speed=%.4f\n", State.slow_speed or SLOW_SPEED))
         f:write(string.format("fast_speed=%.4f\n", State.fast_speed or FAST_SPEED))
@@ -1188,7 +1200,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-log("loaded v0.7-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单; Ctrl+Alt+F8=无敌")
+log("loaded v0.8-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单(Esc关); Ctrl+Alt+F8=真实无敌; ↑识破 ↓退寸 ←闪身 →瞬击")
     write_control()
 end)
 
@@ -1284,7 +1296,8 @@ local function apply_focus_preset()
     log("FOCUS preset hotkey seq=%d", State.focus_apply_seq)
 end
 
--- v1.7.2：无敌 = 伤害减免 100%。热键故意放远：Ctrl+Alt+F8；菜单里也有切换按钮。
+-- v1.10.0/v1.11.0：无敌 = 游戏原生 ImmueDamage(1) 真实免伤；不再写 DmgDef。
+-- 热键故意放远：Ctrl+Alt+F8；菜单里也有切换按钮。
 local function set_invincible(want)
     want = want and true or false
     if State.invincible == want then return end
@@ -1296,6 +1309,34 @@ end
 
 local function toggle_invincible()
     set_invincible(not State.invincible)
+end
+
+-- v1.10.0/v1.11.0：霸体 = C# 使用游戏原生 ImmueStiff(17) 免疫硬直。
+local function set_poise(want)
+    want = want and true or false
+    if State.poise == want then return end
+    State.poise = want
+    signal_sfx(want)
+    write_control()
+    log("POISE %s", want and "ON" or "OFF")
+end
+
+local function toggle_poise()
+    set_poise(not State.poise)
+end
+
+-- v1.11.0：四箭头判定修改（再按一次关闭）
+local function set_judge(name, want)
+    want = want and true or false
+    if State[name] == want then return end
+    State[name] = want
+    signal_sfx(want)
+    write_control()
+    log("JUDGE %s %s", name, want and "ON" or "OFF")
+end
+
+local function toggle_judge(name)
+    set_judge(name, not State[name])
 end
 
 -- 最常用：Num1 进慢速预设（默认 0.1x），再按一次回原速（先注册普通键，再注册 Ctrl 组合）
@@ -1332,6 +1373,15 @@ bind(Key.DECIMAL, CTRL, function() reset_all() end)
 -- 无敌：故意放远，避免误触
 bind(Key.F8, CTRL_ALT, function() toggle_invincible() end)
 
+-- 霸体：Num7（与现有 Num 热键簇一致）
+bind(Key.NUM_SEVEN, function() toggle_poise() end)
+
+-- v1.11.0：四箭头判定修改
+bind(Key.UP_ARROW, function() toggle_judge("judge_up") end)       -- 识破必成功
+bind(Key.DOWN_ARROW, function() toggle_judge("judge_down") end) -- 退寸必成功
+bind(Key.LEFT_ARROW, function() toggle_judge("judge_left") end) -- 翻滚必闪身
+bind(Key.RIGHT_ARROW, function() toggle_judge("judge_right") end) -- 定身必瞬击
+
 -- C# 浮窗 -> Lua 命令（文件尾部一行 = seq<TAB>cmd）
 function poll_menu_cmd()
     local ok, text = pcall(function()
@@ -1346,6 +1396,17 @@ function poll_menu_cmd()
     local seq = tonumber(seqs)
     if not seq or seq <= (State.menu_cmd_seq or 0) then return end
     State.menu_cmd_seq = seq
+    if cmd == "speed_safe" then
+        -- v1.10.0：C# 检测到暂停/退出/1s 无 tick，先把 QPC 降到 1x 后通知这里，
+        -- 再由 Lua 把状态和 control 写回 1x；不改其它人物/开关状态。
+        State.slow_back = nil
+        State.fast_back = nil
+        State.pause_back = nil
+        local changed = set_speed(1.0, "safe reset", false)
+        if not changed then write_control() end
+        log("SPEED SAFE applied -> 1.00x")
+        return
+    end
     local sv = cmd:match("^speed=(.+)$")
     if sv then
         local v = tonumber(sv)
@@ -1363,10 +1424,13 @@ function poll_menu_cmd()
     if cmd == "fast_toggle" then toggle_fast(); return end
     if cmd == "focus_lock=toggle" then toggle_focus_lock(); return end
     if cmd == "invincible=toggle" then toggle_invincible(); return end
+    if cmd == "poise=toggle" then toggle_poise(); return end
     local fl = cmd:match("^focus_lock=([01])$")
     if fl then set_focus_lock(fl == "1"); return end
     local iv = cmd:match("^invincible=([01])$")
     if iv then set_invincible(iv == "1"); return end
+    local ps = cmd:match("^poise=([01])$")
+    if ps then set_poise(ps == "1"); return end
 end
 
 -- 注意：RegisterLoadMapPreHook/PostHook 会让后续 RegisterHook 抛 C++ 异常（0xe06d7363），

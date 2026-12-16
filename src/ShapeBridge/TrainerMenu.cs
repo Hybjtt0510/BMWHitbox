@@ -26,26 +26,26 @@ namespace BMWShapeBridge
         private static float _curFocus = float.NaN;
         private static float _curFocusMax = float.NaN;
         private static float _curAtk = float.NaN;
-        private static float _curDmgDef = float.NaN;
         private static float _curSpeed = float.NaN;
         private static float _curSlowPreset = 0.1f;
         private static float _curFastPreset = 10f;
         private static float _curFocusPreset = float.NaN;
         private static bool _curFocusLock;
         private static bool _curInvincible;
+        private static bool _curPoise;
         private static string _status = "就绪";
 
         // v1.8.2：只在数值/开关真的变化时重绘，避免 200ms 定时器导致整个窗口闪烁。
         private static float _shownFocus = float.NaN;
         private static float _shownFocusMax = float.NaN;
         private static float _shownAtk = float.NaN;
-        private static float _shownDmgDef = float.NaN;
         private static float _shownSpeed = float.NaN;
         private static float _shownSlowPreset = float.NaN;
         private static float _shownFastPreset = float.NaN;
         private static float _shownFocusPreset = float.NaN;
         private static bool _shownFocusLock;
         private static bool _shownInvincible;
+        private static bool _shownPoise;
         private static bool _readoutReady;
 
         private static bool _cmdPending;
@@ -104,16 +104,16 @@ namespace BMWShapeBridge
             }
         }
 
-        public static void SetCurrent(float focus, float focusMax, float atk, float dmgDef, bool focusLock, bool invincible, float speed, float slowPreset, float fastPreset, float focusPreset)
+        public static void SetCurrent(float focus, float focusMax, float atk, bool focusLock, bool invincible, bool poise, float speed, float slowPreset, float fastPreset, float focusPreset)
         {
             lock (Sync)
             {
                 _curFocus = focus;
                 _curFocusMax = focusMax;
                 _curAtk = atk;
-                _curDmgDef = dmgDef;
                 _curFocusLock = focusLock;
                 _curInvincible = invincible;
+                _curPoise = poise;
                 _curSpeed = speed;
                 _curSlowPreset = slowPreset;
                 _curFastPreset = fastPreset;
@@ -166,6 +166,15 @@ namespace BMWShapeBridge
                 }
             }
             Log("MENU lua cmd " + cmd);
+        }
+
+        /// <summary>
+        /// v1.10.0：C# 自动安全回 1x 时复用同一份 menu_cmd 通道通知 Lua；
+        /// 调用可能来自后台轮询线程，SendLuaCommand 内部已有锁和序号保护。
+        /// </summary>
+        public static void SendSafeSpeedReset()
+        {
+            SendLuaCommand("speed_safe");
         }
 
         private static void Log(string s)
@@ -225,7 +234,6 @@ namespace BMWShapeBridge
                 // 输入框（无标准边框；背景/边框由父窗口自绘）
                 CreateChild(hwnd, "EDIT", "", 328, 146, 90, 28, 102, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
                 CreateChild(hwnd, "EDIT", "", 328, 188, 90, 28, 105, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
-                CreateChild(hwnd, "EDIT", "", 328, 230, 90, 28, 108, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
                 CreateChild(hwnd, "EDIT", "", 212, 348, 84, 28, 116, _fontEdit, ES_AUTOHSCROLL);
                 CreateChild(hwnd, "EDIT", "", 252, 386, 84, 28, 120, _fontEdit, ES_AUTOHSCROLL);
                 CreateChild(hwnd, "EDIT", "", 252, 424, 84, 28, 122, _fontEdit, ES_AUTOHSCROLL);
@@ -233,7 +241,6 @@ namespace BMWShapeBridge
                 // 按钮（owner-draw）
                 CreateChild(hwnd, "BUTTON", "应用", 430, 146, 70, 28, 103, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "应用", 430, 188, 70, 28, 106, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "应用", 430, 230, 70, 28, 109, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "应用", 304, 348, 62, 28, 117, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "慢速", 374, 348, 54, 28, 118, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "快速", 436, 348, 54, 28, 119, _fontButton, BS_OWNERDRAW);
@@ -241,11 +248,11 @@ namespace BMWShapeBridge
                 CreateChild(hwnd, "BUTTON", "应用", 344, 424, 62, 28, 123, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "满棍势 · 关", 40, 504, 218, 32, 113, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "无敌 · 关", 268, 504, 218, 32, 114, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "霸体 · 关", 496, 504, 218, 32, 115, _fontButton, BS_OWNERDRAW);
                 CreateChild(hwnd, "BUTTON", "×", 844, 14, 36, 34, 112, _fontClose, BS_OWNERDRAW);
 
                 SendMessageW(GetDlgItem(hwnd, 102), EM_SETLIMITTEXT, new IntPtr(6), IntPtr.Zero);
                 SendMessageW(GetDlgItem(hwnd, 105), EM_SETLIMITTEXT, new IntPtr(6), IntPtr.Zero);
-                SendMessageW(GetDlgItem(hwnd, 108), EM_SETLIMITTEXT, new IntPtr(3), IntPtr.Zero);
                 SendMessageW(GetDlgItem(hwnd, 116), EM_SETLIMITTEXT, new IntPtr(8), IntPtr.Zero);
                 SendMessageW(GetDlgItem(hwnd, 120), EM_SETLIMITTEXT, new IntPtr(8), IntPtr.Zero);
                 SendMessageW(GetDlgItem(hwnd, 122), EM_SETLIMITTEXT, new IntPtr(8), IntPtr.Zero);
@@ -260,6 +267,12 @@ namespace BMWShapeBridge
                 MSG msg;
                 while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
                 {
+                    // Esc 关闭浮窗；在消息循环里拦截，编辑框持有焦点时也能生效。
+                    if (_visible && msg.message == WM_KEYDOWN && msg.wParam.ToInt64() == VK_ESCAPE)
+                    {
+                        HideMenu(true);
+                        continue;
+                    }
                     TranslateMessage(ref msg);
                     DispatchMessageW(ref msg);
                 }
@@ -356,30 +369,32 @@ namespace BMWShapeBridge
         private static void UpdateReadout()
         {
             if (!_visible) return;
-            float f, fm, atk, dmg, speed, slowPreset, fastPreset, focusPreset;
-            bool fl, inv;
+            float f, fm, atk, speed, slowPreset, fastPreset, focusPreset;
+            bool fl, inv, poise;
             lock (Sync)
             {
-                f = _curFocus; fm = _curFocusMax; atk = _curAtk; dmg = _curDmgDef; speed = _curSpeed;
+                f = _curFocus; fm = _curFocusMax; atk = _curAtk; speed = _curSpeed;
                 slowPreset = _curSlowPreset; fastPreset = _curFastPreset; focusPreset = _curFocusPreset;
-                fl = _curFocusLock; inv = _curInvincible;
+                fl = _curFocusLock; inv = _curInvincible; poise = _curPoise;
             }
             bool changed = !_readoutReady ||
                 Diff(f, _shownFocus) || Diff(fm, _shownFocusMax) || Diff(atk, _shownAtk) ||
-                Diff(dmg, _shownDmgDef) || Diff(speed, _shownSpeed) ||
+                Diff(speed, _shownSpeed) ||
                 Diff(slowPreset, _shownSlowPreset) || Diff(fastPreset, _shownFastPreset) ||
                 Diff(focusPreset, _shownFocusPreset) ||
-                fl != _shownFocusLock || inv != _shownInvincible;
+                fl != _shownFocusLock || inv != _shownInvincible || poise != _shownPoise;
             if (!changed) return;
 
             if (!_readoutReady || fl != _shownFocusLock)
                 SetWindowTextW(GetDlgItem(_hwnd, 113), "满棍势 · " + (fl ? "开" : "关"));
             if (!_readoutReady || inv != _shownInvincible)
                 SetWindowTextW(GetDlgItem(_hwnd, 114), "无敌 · " + (inv ? "开" : "关"));
+            if (!_readoutReady || poise != _shownPoise)
+                SetWindowTextW(GetDlgItem(_hwnd, 115), "霸体 · " + (poise ? "开" : "关"));
 
-            _shownFocus = f; _shownFocusMax = fm; _shownAtk = atk; _shownDmgDef = dmg; _shownSpeed = speed;
+            _shownFocus = f; _shownFocusMax = fm; _shownAtk = atk; _shownSpeed = speed;
             _shownSlowPreset = slowPreset; _shownFastPreset = fastPreset; _shownFocusPreset = focusPreset;
-            _shownFocusLock = fl; _shownInvincible = inv; _readoutReady = true;
+            _shownFocusLock = fl; _shownInvincible = inv; _shownPoise = poise; _readoutReady = true;
             InvalidateRect(_hwnd, IntPtr.Zero, false);
         }
 
@@ -401,16 +416,11 @@ namespace BMWShapeBridge
             }
             if (v < min) v = min;
             if (v > max) v = max;
-            bool fl, inv;
-            lock (Sync) { fl = _curFocusLock; inv = _curInvincible; }
+            bool fl;
+            lock (Sync) { fl = _curFocusLock; }
             if (kind == 1 && fl)
             {
                 SetStatus("满棍势正在开启；先点“满棍势”关掉再设。");
-                return;
-            }
-            if (kind == 3 && inv)
-            {
-                SetStatus("无敌正在开启；先点“无敌”关掉再设伤害减免。");
                 return;
             }
             SendCommand(kind, v);
@@ -481,6 +491,13 @@ namespace BMWShapeBridge
                             }
                         }
                         return IntPtr.Zero;
+                    case WM_KEYDOWN:
+                        if (_visible && wParam.ToInt64() == VK_ESCAPE)
+                        {
+                            HideMenu(true);
+                            return IntPtr.Zero;
+                        }
+                        break;
                     case WM_NCHITTEST:
                         {
                             long lp = lParam.ToInt64();
@@ -516,7 +533,6 @@ namespace BMWShapeBridge
                             {
                                 if (id == 103) ApplyEdit(102, 1, 0f, 100000f);
                                 else if (id == 106) ApplyEdit(105, 2, 0f, 100000f);
-                                else if (id == 109) ApplyEdit(108, 3, 0f, 100f);
                                 else if (id == 117) ApplySpeedEdit();
                                 else if (id == 118) { SendLuaCommand("slow_toggle"); SetStatus("已发送: 慢速切换"); }
                                 else if (id == 119) { SendLuaCommand("fast_toggle"); SetStatus("已发送: 快速切换"); }
@@ -524,6 +540,7 @@ namespace BMWShapeBridge
                                 else if (id == 123) ApplyPresetEdit(122, false);
                                 else if (id == 113) { SendLuaCommand("focus_lock=toggle"); SetStatus("已发送: 满棍势切换"); }
                                 else if (id == 114) { SendLuaCommand("invincible=toggle"); SetStatus("已发送: 无敌切换"); }
+                                else if (id == 115) { SendLuaCommand("poise=toggle"); SetStatus("已发送: 霸体切换"); }
                                 else if (id == 112) HideMenu(true);
                             }
                             return IntPtr.Zero;
@@ -581,14 +598,13 @@ namespace BMWShapeBridge
             // Field borders (draw before child edit windows; parent is clipped to child rects but border shows)
             DrawField(hdc, 326, 144, 94, 32);
             DrawField(hdc, 326, 186, 94, 32);
-            DrawField(hdc, 326, 228, 94, 32);
             DrawField(hdc, 210, 346, 88, 32);
             DrawField(hdc, 250, 384, 88, 32);
             DrawField(hdc, 250, 422, 88, 32);
 
             // Header / titles
             DrawTextAt(hdc, "黑神话 Mod 菜单", 28, 10, 600, 32, _fontTitle, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "F9 开关 · 数值设置 · 速度预设/开关直连游戏", 30, 40, 700, 20, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "F9 / Esc 开关 · 数值设置 · 速度预设/开关直连游戏", 30, 40, 700, 20, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             FillRectColor(hdc, 24, 76, 852, 1, _brushBorder);
 
             DrawTextAt(hdc, "数值设置", 40, 110, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
@@ -597,19 +613,18 @@ namespace BMWShapeBridge
             DrawTextAt(hdc, "快捷键", 572, 110, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             DrawTextAt(hdc, "只显示在游戏前台 · Alt+Tab 自动隐藏", 572, 486, 300, 18, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            float f, fm, atk, dmg, speed, slowPreset, fastPreset, focusPreset;
+            float f, fm, atk, speed, slowPreset, fastPreset, focusPreset;
             bool fl, inv;
             string status;
             lock (Sync)
             {
-                f = _curFocus; fm = _curFocusMax; atk = _curAtk; dmg = _curDmgDef; speed = _curSpeed;
+                f = _curFocus; fm = _curFocusMax; atk = _curAtk; speed = _curSpeed;
                 slowPreset = _curSlowPreset; fastPreset = _curFastPreset; focusPreset = _curFocusPreset;
                 fl = _curFocusLock; inv = _curInvincible; status = _status;
             }
             string fs = float.IsNaN(f) || float.IsNaN(fm) ? "-- / --" :
                 f.ToString("0.#", CultureInfo.InvariantCulture) + " / " + fm.ToString("0.#", CultureInfo.InvariantCulture);
             string as_ = float.IsNaN(atk) ? "--" : atk.ToString("0.##", CultureInfo.InvariantCulture);
-            string ds = float.IsNaN(dmg) ? "--" : (dmg / 100f).ToString("0.##", CultureInfo.InvariantCulture) + "%";
             string ss = float.IsNaN(speed) ? "--" : speed.ToString("0.###", CultureInfo.InvariantCulture) + "x";
             string slo = float.IsNaN(slowPreset) ? "--" : slowPreset.ToString("0.###", CultureInfo.InvariantCulture) + "x";
             string fst = float.IsNaN(fastPreset) ? "--" : fastPreset.ToString("0.###", CultureInfo.InvariantCulture) + "x";
@@ -617,13 +632,13 @@ namespace BMWShapeBridge
 
             DrawTextAt(hdc, "棍势 " + fs + "   预设 " + fp, 40, 146, 280, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             DrawTextAt(hdc, "攻击   当前 " + as_, 40, 188, 280, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "伤害减免   当前 " + ds, 40, 230, 280, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "↑识破  ↓退寸  ←翻滚闪身  →定身瞬击", 40, 230, 468, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             DrawTextAt(hdc, "当前 " + ss, 40, 348, 165, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             DrawTextAt(hdc, "Num1 慢速值  " + slo, 40, 386, 205, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             DrawTextAt(hdc, "Ctrl+Num5 快速值  " + fst, 40, 424, 205, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            string[] keys = { "F9", "Num5", "Num6", "Ctrl+Alt+F8", "Num1", "Num4 / Ctrl+Num5", "Num.", "Num+ / Num-", "Ctrl+Num1", "Num2 / Num3", "Ctrl+Num3", "Ctrl+Num/" };
-            string[] acts = { "打开 / 关闭菜单", "保持满棍势", "回到预设棍势", "无敌（减伤 100%）", "慢速切换 / 复原", "快速切换", "复原 1.0x", "加速 / 减速", "检测开关", "闪身判定框 / 攻击判定框", "BPOD 身体框", "暂停 / 恢复" };
+            string[] keys = { "F9", "Num5", "Num6", "Ctrl+Alt+F8", "Num1", "Num4 / Ctrl+Num5", "Num.", "Num+ / Num-", "Ctrl+Num1", "Num2 / Num3", "Ctrl+Num3", "Ctrl+Num/", "Num7" };
+            string[] acts = { "打开 / 关闭（Esc）", "保持满棍势", "回到预设棍势", "真·无敌（免伤）", "慢速切换 / 复原", "快速切换", "复原 1.0x", "加速 / 减速", "检测开关", "闪身判定框 / 攻击判定框", "BPOD 身体框", "暂停 / 恢复", "霸体（免硬直）" };
             for (int i = 0; i < keys.Length; i++)
             {
                 int y = 146 + i * 28;
@@ -692,7 +707,7 @@ namespace BMWShapeBridge
                 lock (Sync) { on = id == 113 ? _curFocusLock : _curInvincible; }
             }
             int bg;
-            if (id == 103 || id == 106 || id == 109 || id == 117 || id == 121 || id == 123)
+            if (id == 103 || id == 106 || id == 117 || id == 121 || id == 123)
                 bg = pressed ? ColAccentDark : ColAccent;
             else if (id == 113 || id == 114)
                 bg = on ? (pressed ? ColAccentDark : ColAccent) : (pressed ? ColSecondaryDark : ColSecondary);
@@ -744,6 +759,7 @@ namespace BMWShapeBridge
         private const uint WM_COMMAND = 0x0111;
         private const uint WM_HOTKEY = 0x0312;
         private const uint WM_TIMER = 0x0113;
+        private const uint WM_KEYDOWN = 0x0100;
         private const uint WM_CLOSE = 0x0010;
         private const uint WM_DESTROY = 0x0002;
         private const uint WM_PAINT = 0x000F;
@@ -755,6 +771,7 @@ namespace BMWShapeBridge
         private const int DEFAULT_GUI_FONT = 17;
         private const int NULL_PEN = 8;
         private const uint VK_F9 = 0x78;
+        private const uint VK_ESCAPE = 0x1B;
         private const int ODS_SELECTED = 0x0001;
         private const uint DT_CENTER = 0x0001;
         private const uint DT_VCENTER = 0x0004;

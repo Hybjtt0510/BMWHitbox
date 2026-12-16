@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.7-beta"; } }
+        public string Version { get { return "0.8-beta"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -46,6 +46,8 @@ namespace BMWShapeBridge
         private const int SKILL_HIT_GROW_MS = 20;
         private const int SKILL_HIT_FADE_MS = 120;
         private const float FLAT_CYLINDER_HEIGHT_RATIO = 0.15f;
+        // 游戏线程 1s 无 tick 或检测到游戏暂停时，自动把 Lua 速度目标回 1x；这是安全回退，不修改人物属性。
+        private const int AUTO_SAFE_STALL_MS = 1000;
         // v1.1：身体 socket 锚点：0=socket 原值（默认），1=actor 中心，2=actor bounds 中心
         private static readonly int BODY_ANCHOR = 0;
 
@@ -56,6 +58,11 @@ namespace BMWShapeBridge
             public UBorder Glow2;
             public UBorder Glow3;
             public UBorder Glow4;
+            public UCanvasPanelSlot CoreSlot;
+            public UCanvasPanelSlot GlowSlot;
+            public UCanvasPanelSlot Glow2Slot;
+            public UCanvasPanelSlot Glow3Slot;
+            public UCanvasPanelSlot Glow4Slot;
             public USkeletalMeshComponent Mesh;
             public FName Socket;
             public USceneComponent Comp;
@@ -80,6 +87,8 @@ namespace BMWShapeBridge
             public bool LocalComp;
             public bool ScaleLocal;
             public int LastSeen;
+            public bool Shown;
+            public bool ColorSteady;
         }
 
         // v1.9.2：直接轮询攻击者当前的 AttackWarningConfigMap，不再只等 Lua 文件事件。
@@ -128,7 +137,14 @@ namespace BMWShapeBridge
         private static volatile bool _wantUpdates;
         private static long _eventsPos;
         private static string _pending = "";
+        private static FileStream _pollStream;
+        private static readonly byte[] _pollBuf = new byte[256 * 1024];
+        private static int _lastPollErrLogMs;
+        private static int _lastLogFlushMs;
+        private static bool _diagEnabled;
+        private static bool _perfEnabled;
         private static UWorld _lastWorld;
+        private static bool _canvasLostLogged;
         private static DateTime _controlTime;
         private static volatile float _animScale = 1f;
         // v1.8.7：F9 可编辑的 Num1 / Ctrl+Num5 速度预设（Lua 写 control，C# 只读显示）
@@ -179,7 +195,7 @@ namespace BMWShapeBridge
         private static int _lastNativeTry;
         private static int _nativeTries;
         private static readonly Action _registerNativeAction = RegisterNativeOnGameThread;
-        private static int _lastTickMs;
+        private static volatile int _lastTickMs;
         private static int _driverStartMs;
         private static object _nativeRegDelegate;
         private static Delegate _nativeHandler;
@@ -206,6 +222,26 @@ namespace BMWShapeBridge
         private static int _perfOver25;
         private static int _perfOver40;
         private static float _perfSpeed = 1f;
+        private static int _lastTickCostLogMs;
+        private static int _tickCostFrames;
+        private static double _tickCostSumMs;
+        private static double _tickCostMaxMs;
+        private static bool _speedHeld;
+        private static int _speedResumeSince;
+        // ---- v1.10.0：退出/暂停/长卡顿时自动回 1x（C# 先强制 QPC=1，再通知 Lua 把状态写回 1x）----
+        private static volatile bool _autoSafeSpeedPending;
+        private static int _lastSafeCmdMs;
+        private static int _lastPauseProbeMs;
+        private static bool _gamePauseWas;
+        private static bool _pauseProbeFailLogged;
+        // v1.10.1：后台读 b1.log，遇到切图/退出标记直接请求回 1x（不依赖暂停探测或 tick 停顿）
+        private static string _gameLogPath;
+        private static long _gameLogPos;
+        private static int _gameLogLastPoll;
+        private static bool _gameLogInit;
+        private static string _gameLogPending = "";
+        private static readonly byte[] _gameLogBuf = new byte[64 * 1024];
+        private static bool _idleStallLogged;
         private static int _warnEvicted;
         private static int _warnDropped;
         private static int _widgetFailCount;
@@ -272,15 +308,93 @@ namespace BMWShapeBridge
         private static int _pdWarnMax;
         private static string _lastWarnKey;
         private static int _lastWarnAtMs;
+        // ---- v1.10.1（monitor.on）：GP/精防的成功字段监测 ----
+        private static bool _pdExtraInit;
+        private static int _pdLastAward = -1;
+        private static int _pdLastIdx = -1;
+        private static int _pdLastLevel = -1;
+        private static int _pdLastDir = -1;
+        private static int _pdLastStartSkill = -1;
+        private static bool _pdLastCan;
+        private static object _gpCompObj;
+        private static object _gpArmorObj;
+        private static int _gpNextFind;
+        private static bool _gpMissingLogged;
+        private static bool _gpInitLogged;
+        private static bool _gpLastPreHR;
+        private static bool _gpLastSuper;
+        private static object _ossCompObj;
+        private static int _ossNextFind;
+        private static bool _ossMissingLogged;
+        private static bool _ossInitLogged;
+        private static bool _ossLastIn;
+        private static bool _ossLastSuccess;
+        private static object _stCompObj;
+        private static int _stNextFind;
+        private static bool _stMissingLogged;
+        private static object _smCompObj;
+        private static object _smDataObj;
+        private static int _smNextFind;
+        private static bool _smMissingLogged;
+        private static int _smLastPoll;
+        private static int _smLogBudget = 400;
+        private static readonly Dictionary<int, string> _smSeen = new Dictionary<int, string>();
         // ---- v1.7.2 无敌（伤害减免 100%）与菜单读值 ----
         private static bool _invincible;
-        private static bool _invincibleInit;
         private static bool _invincibleRestore;
         private static bool _invincibleFailLogged;
-        private static float _savedDmgDef;
+        private static bool _invincibleImmuneOwned;
+        private static bool _invincibleImmuneLogged;
         private static int _lastInvincibleApply;
         private static int _lastInvincibleLog;
-        private static float _globalSpeed = 1f;
+        // ---- v1.10.0/v1.11.0：霸体（改用游戏原生 ImmueStiff(17)，Tenacity 写入无效）----
+        private static bool _poiseEnabled;
+        private static bool _poiseChecked;
+        private static bool _poiseImmueOwned;
+        private static bool _poiseImmueLogged;
+        private static bool _poiseRestore;
+        private static bool _poiseFailLogged;
+        private static int _lastPoiseApply;
+        private static int _lastPoiseLog;
+        // ---- v1.11.0：四箭头判定修改（上=识破 下=退寸 左=翻滚闪身 右=定身瞬击）----
+        private static bool _judgeUp;
+        private static bool _judgeDown;
+        private static bool _judgeLeft;
+        private static bool _judgeRight;
+        private static string _judgeLastMontage = "";
+        private static long _judgePlayerAddr;
+        private static object _judgeArmorComp;
+        private static object _judgeArmorData;
+        private static int _judgeNextFind;
+        private static bool _judgeCompMissingLogged;
+        private static bool _judgePreHRSet;
+        private static object _judgePdComp;
+        private static object _judgePdData;
+        private static int _judgePdNextFind;
+        private static bool _judgePdMissingLogged;
+        private static int _judgeLastPreHRLogMs;
+        private static object _judgeRollEvent;
+        private static object _judgeMapEvent;
+        private static b1.EventDelDefine.Del_TriggerRollSkill _judgeRollPre;
+        private static b1.EventDelDefine.Del_TriggerRollSkill _judgeRollPost;
+        private static b1.EventDelDefine.Del_OnSkillMappingStart _judgeMapPre;
+        private static b1.EventDelDefine.Del_OnSkillMappingStart _judgeMapPost;
+        private static int _judgeHookLastCheck;
+        private static bool _judgeHooksInstalled;
+        private static bool _judgeHookFailLogged;
+        private static int _judgeLastHookLogMs;
+        private static bool _judgeRollHookSeen;
+        private static bool _judgeMapHookSeen;
+        private struct JudgeSave
+        {
+            public bool Active;
+            public float Time;
+            public bool Can;
+            public float ForcedTime;
+        }
+        private static readonly Stack<JudgeSave> _judgeRollSaves = new Stack<JudgeSave>();
+        private static readonly Stack<JudgeSave> _judgeMapSaves = new Stack<JudgeSave>();
+        private static volatile float _globalSpeed = 1f;
         private static int _lastMenuRead;
         private static int _lastFallbackDilation;
         private static bool _fallbackDilationActive;
@@ -319,6 +433,20 @@ namespace BMWShapeBridge
         private static readonly FLinearColor OrangeHaloFlash = new FLinearColor { R = 1.00f, G = 0.82f, B = 0.45f, A = 1.00f };
         private static readonly FLinearColor OrangeHaloFar = new FLinearColor { R = 1.00f, G = 0.30f, B = 0.01f, A = 1.00f };
 
+        private static void RotateLargeLog(string path, long limitBytes)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                FileInfo fi = new FileInfo(path);
+                if (fi.Length < limitBytes) return;
+                string prev = path + ".1";
+                if (File.Exists(prev)) File.Delete(prev);
+                File.Move(path, prev);
+            }
+            catch { }
+        }
+
         public void Init()
         {
             try
@@ -328,9 +456,24 @@ namespace BMWShapeBridge
                 _events = Path.Combine(_dir, "events.tsv");
                 _log = Path.Combine(_dir, "bridge.log");
                 _control = Path.Combine(_dir, "control.tsv");
+                _gameLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "b1", "Saved", "Logs", "b1.log");
+                try
+                {
+                    if (File.Exists(_gameLogPath))
+                    {
+                        _gameLogPos = new FileInfo(_gameLogPath).Length;
+                        _gameLogInit = true;
+                    }
+                }
+                catch { }
                 _damageLog = Path.Combine(_dir, "damage.tsv");
+                try { RotateLargeLog(_log, 16L * 1024 * 1024); } catch { }
                 try { if (File.Exists(_events)) _eventsPos = new FileInfo(_events).Length; } catch { }
+                try { _diagEnabled = File.Exists(Path.Combine(_dir, "diag.on")); } catch { }
+                try { _perfEnabled = File.Exists(Path.Combine(_dir, "perf.on")); } catch { }
                 Log("init v" + Version);
+                Log("FLAGS diag=" + (_diagEnabled ? 1 : 0) + " perf=" + (_perfEnabled ? 1 : 0));
                 try { LoadFocusPreset(); } catch { }
                 try
                 {
@@ -366,13 +509,27 @@ namespace BMWShapeBridge
             try { SetFastPollTimer(false); } catch { }
             try
             {
-                if (_invincibleInit)
+                ABGUCharacter p = FindFocusPlayer();
+                if (p != null)
                 {
-                    ABGUCharacter p = FindFocusPlayer();
-                    if (p != null) BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.DmgDef, _savedDmgDef);
+                    if (_invincibleImmuneOwned)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueDamage, true);
+                        _invincibleImmuneOwned = false;
+                    }
+                    if (_poiseImmueOwned)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueStiff, true);
+                        _poiseImmueOwned = false;
+                    }
+                    if (_judgePreHRSet && _judgeArmorData != null &&
+                        ReadBoolMember(_judgeArmorData, "PreHRCounterattacking", false))
+                        SetMember(_judgeArmorData, "PreHRCounterattacking", false);
                 }
             }
             catch { }
+            try { RemoveJudgeHooks(); } catch { }
+            try { _judgeRollSaves.Clear(); _judgeMapSaves.Clear(); } catch { }
             try { TryUnregisterNativeTicker(); } catch { }
             try { if (_tickerAdded && _tickDelegate != null) FTicker.RemoveTicker(_tickDelegate); } catch { }
             try { ClearBindings(); } catch { }
@@ -418,29 +575,247 @@ namespace BMWShapeBridge
         {
             while (true)
             {
-                // 显示框开启时 2ms 轮询（平均 1ms），Mod 关着/不显示时回到 8ms，减少空闲开销。
+                // 显示框开启时 1ms 轮询，Mod 关着/不显示时 8ms；事件读取句柄常驻，日志 50ms 批量刷。
                 Thread.Sleep(_pollFast ? 1 : 8);
+                int now = Environment.TickCount;
                 try { PollEvents(); }
-                catch (Exception e) { Log("poll " + e.GetType().Name + ": " + e.Message); }
-                try { FlushLog(); } catch { }
+                catch (Exception e)
+                {
+                    ClosePollStream();
+                    if (now - _lastPollErrLogMs > 5000)
+                    {
+                        _lastPollErrLogMs = now;
+                        Log("poll " + e.GetType().Name + ": " + e.Message);
+                    }
+                }
+                if (now - _lastLogFlushMs >= 50)
+                {
+                    _lastLogFlushMs = now;
+                    try { FlushLog(); } catch { }
+                }
+                try { SpeedStallGuard(now); } catch { }
+                try { IdleStallLog(now); } catch { }
+                try { PollExitLog(now); } catch { }
 
                 // 启动 3 秒后还没有任何 tick：启用降级驱动
                 if (!_fallbackStarted)
                 {
-                    int now = Environment.TickCount;
                     bool noTick = _lastTickMs == 0 || now - _lastTickMs > 5000;
                     if (noTick && now - _driverStartMs > 3000) StartFallbackDriver();
                 }
                 // native ticker 注册失败时每 3 秒重试（最多 10 次，避免 TryRunOnGameThread 堆桩）
                 if (!_nativeTickerRegistered && _nativeTries < 10)
                 {
-                    int now = Environment.TickCount;
                     if (now - _lastNativeTry > 3000)
                     {
                         _lastNativeTry = now;
                         QueueNativeRegister();
                     }
                 }
+            }
+        }
+
+        private static void ClosePollStream()
+        {
+            try { if (_pollStream != null) _pollStream.Dispose(); } catch { }
+            _pollStream = null;
+        }
+
+        /// <summary>
+        /// v1.9.11：变速超过 1x 时，如果游戏线程长时间不 tick（加载、编译着色器、严重卡顿），
+        /// 后台线程先把 QPC 时钟降回 1x；连续 tick 稳定 2 秒后再恢复目标速度。
+        /// 这样加载阶段不会被 10x 时钟拖着，也不会把一次卡顿放大成整段游戏时间跳跃。
+        /// </summary>
+        private static void SpeedStallGuard(int now)
+        {
+            if (_autoSafeSpeedPending) return;
+            if (_lastTickMs == 0) return;
+            float target = _globalSpeed;
+            if (!_speedHeld)
+            {
+                if (target <= 1.0001f || !NativeSpeed.Ok) return;
+                int idle = now - _lastTickMs;
+                if (idle > 300)
+                {
+                    _speedHeld = true;
+                    _speedResumeSince = 0;
+                    NativeSpeed.SetSpeed(1f, Log);
+                    Log("SPEED HOLD idle=" + idle + "ms target=" +
+                        target.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+                return;
+            }
+
+            if (target <= 1.0001f || !NativeSpeed.Ok)
+            {
+                _speedHeld = false;
+                _speedResumeSince = 0;
+                return;
+            }
+            // ReadControl 在游戏线程写入了新速度：让下一次判断重新接管。
+            if (NativeSpeed.GetLastSpeed() > 1.0001f)
+            {
+                _speedHeld = false;
+                _speedResumeSince = 0;
+                return;
+            }
+
+            int idle2 = now - _lastTickMs;
+            // 1s 级无 tick 通常意味着加载、切图或退出；不只临时降速，而是直接回 1x 并通知 Lua。
+            if (idle2 >= AUTO_SAFE_STALL_MS && target > 1.0001f)
+            {
+                RequestAutoSafeSpeed("stall");
+                return;
+            }
+            if (idle2 < 100)
+            {
+                if (_speedResumeSince == 0) _speedResumeSince = now;
+                else if (now - _speedResumeSince >= 2000)
+                {
+                    _speedHeld = false;
+                    _speedResumeSince = 0;
+                    NativeSpeed.SetSpeed(target, Log);
+                    Log("SPEED RELEASE target=" + target.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+            }
+            else
+            {
+                _speedResumeSince = 0;
+            }
+        }
+
+        /// <summary>
+        /// v1.10.0：安全回 1x。先在后端强制 QPC=1，再通过 menu_cmd 通知 Lua 把 State.global 改回 1x，
+        /// 不触碰人物属性。调用可能来自后台线程，所以这里只做线程安全的状态与文件操作。
+        /// </summary>
+        private static void RequestAutoSafeSpeed(string reason)
+        {
+            if (_autoSafeSpeedPending) return;
+            if (_globalSpeed <= 1.0001f) return;
+            float target = _globalSpeed;
+            _autoSafeSpeedPending = true;
+            _lastSafeCmdMs = Environment.TickCount;
+            _globalSpeed = 1f;
+            _speedResumeSince = 0;
+            Log("SPEED SAFE request reason=" + reason + " target=" +
+                target.ToString("0.###", CultureInfo.InvariantCulture));
+            try { NativeSpeed.SetSpeed(1f, Log); } catch { }
+            try { TrainerMenu.SendSafeSpeedReset(); }
+            catch (Exception e) { Log("SPEED SAFE cmd fail " + e.GetType().Name + ": " + e.Message); }
+        }
+
+        /// <summary>
+        /// v1.10.0：进入游戏暂停菜单（退出复战/连战、回主界面、退出游戏通常都先经过它）时回 1x。
+        /// 只在速度目标 &gt;1x 时触发，1x 不产生任何额外行为。状态变化会写日志，便于实机验证。
+        /// </summary>
+        private static void UpdatePauseSpeedReset(int now)
+        {
+            if (_autoSafeSpeedPending && now - _lastSafeCmdMs > 1000)
+            {
+                // 极少数情况下 speed_safe 会被同期的 F9 命令覆盖，或文件写入丢失；每秒重发一次，
+                // 直到 Lua 把 control 的 global 写回 1 并确认（ReadControl 里清 pending）。
+                _lastSafeCmdMs = now;
+                try { TrainerMenu.SendSafeSpeedReset(); }
+                catch (Exception e) { Log("SPEED SAFE retry fail " + e.GetType().Name + ": " + e.Message); }
+            }
+            if (now - _lastPauseProbeMs < 250) return;
+            _lastPauseProbeMs = now;
+            ABGUCharacter p = FindFocusPlayer();
+            if (p == null) return;
+            bool paused = false;
+            try { paused = UGameplayStatics.IsGamePaused(p); }
+            catch (Exception e)
+            {
+                if (!_pauseProbeFailLogged)
+                {
+                    _pauseProbeFailLogged = true;
+                    Log("GAME PAUSE probe fail " + e.GetType().Name + ": " + e.Message);
+                }
+                return;
+            }
+            if (paused != _gamePauseWas)
+            {
+                _gamePauseWas = paused;
+                Log("GAME PAUSE " + (paused ? "ON" : "OFF"));
+            }
+            // 暂停界面里如果已经是 1x，不重复通知；Lua 的 ack 是 control.tsv 里的 global=1。
+            if (paused && _globalSpeed > 1.0001f) RequestAutoSafeSpeed("pause");
+        }
+
+        /// <summary>
+        /// v1.10.1：后台读游戏日志；切图（b.LevelStreamingIgnoreZAxis = "1"）和退出游戏
+        /// （Closing by request）时立即触发安全回 1x，不等游戏线程停顿/暂停探测。
+        /// 只读日志，不改游戏文件/人物属性；初始化时从当前末尾开始，避免重放旧会话。
+        /// </summary>
+        private static void PollExitLog(int now)
+        {
+            if (now - _gameLogLastPoll < 200) return;
+            _gameLogLastPoll = now;
+            string path = _gameLogPath;
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                if (!File.Exists(path)) return;
+                long len = new FileInfo(path).Length;
+                if (!_gameLogInit)
+                {
+                    _gameLogInit = true;
+                    _gameLogPos = len;
+                    _gameLogPending = "";
+                    return;
+                }
+                if (len < _gameLogPos)
+                {
+                    _gameLogPos = 0;
+                    _gameLogPending = "";
+                }
+                if (len == _gameLogPos) return;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fs.Seek(_gameLogPos, SeekOrigin.Begin);
+                    for (int round = 0; round < 4; round++)
+                    {
+                        int n = fs.Read(_gameLogBuf, 0, _gameLogBuf.Length);
+                        if (n <= 0) break;
+                        _gameLogPos += n;
+                        _gameLogPending += Encoding.UTF8.GetString(_gameLogBuf, 0, n);
+                        int nl;
+                        while ((nl = _gameLogPending.IndexOf('\n')) >= 0)
+                        {
+                            string line = _gameLogPending.Substring(0, nl).TrimEnd('\r');
+                            _gameLogPending = _gameLogPending.Substring(nl + 1);
+                            if (line.IndexOf("b.LevelStreamingIgnoreZAxis = \"1\"", StringComparison.Ordinal) >= 0)
+                                RequestAutoSafeSpeed("game-log:level");
+                            else if (line.IndexOf("Closing by request", StringComparison.Ordinal) >= 0)
+                                RequestAutoSafeSpeed("game-log:closing");
+                        }
+                        if (_gameLogPending.Length > 4096)
+                            _gameLogPending = _gameLogPending.Substring(_gameLogPending.Length - 4096);
+                        if (n < _gameLogBuf.Length) break;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void IdleStallLog(int now)
+        {
+            if (_lastTickMs == 0) return;
+            int idle = now - _lastTickMs;
+            if (idle > 1000)
+            {
+                if (!_idleStallLogged)
+                {
+                    _idleStallLogged = true;
+                    Log("STALL idle=" + idle + "ms speed=" +
+                        _globalSpeed.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+            }
+            else if (_idleStallLogged && idle < 100)
+            {
+                _idleStallLogged = false;
+                Log("STALL END");
             }
         }
 
@@ -682,48 +1057,50 @@ namespace BMWShapeBridge
 
         private static void PollEvents()
         {
-            if (!File.Exists(_events)) return;
-            using (FileStream fs = new FileStream(_events, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            if (_pollStream == null)
             {
-                long len = fs.Length;
-                if (len < _eventsPos)
-                {
-                    _eventsPos = 0;
-                    _pending = "";
-                }
-                if (len <= _eventsPos) return;
+                if (!File.Exists(_events)) return;
+                _pollStream = new FileStream(_events, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+            }
+            long len = _pollStream.Length;
+            if (len < _eventsPos)
+            {
+                _eventsPos = 0;
+                _pending = "";
+            }
+            if (len <= _eventsPos) return;
 
-                fs.Seek(_eventsPos, SeekOrigin.Begin);
-                int toRead = (int)Math.Min(len - _eventsPos, 4 * 1024 * 1024);
-                byte[] buf = new byte[toRead];
-                int read = fs.Read(buf, 0, toRead);
-                _eventsPos += read;
-                string txt = Encoding.UTF8.GetString(buf, 0, read);
-                string all = _pending + txt;
-                int start = 0;
-                // v1.1：一批事件只投递一次 game-thread 回调，避免每行一个 delegate。
-                List<string> batch = null;
-                for (int i = 0; i < all.Length; i++)
+            _pollStream.Seek(_eventsPos, SeekOrigin.Begin);
+            int toRead = (int)Math.Min(len - _eventsPos, (long)_pollBuf.Length);
+            int read = _pollStream.Read(_pollBuf, 0, toRead);
+            if (read <= 0) return;
+            _eventsPos += read;
+            string txt = Encoding.UTF8.GetString(_pollBuf, 0, read);
+            string all = _pending + txt;
+            int start = 0;
+            // v1.1：一批事件只投递一次 game-thread 回调，避免每行一个 delegate。
+            List<string> batch = null;
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] != '\n') continue;
+                string line = all.Substring(start, i - start).TrimEnd('\r');
+                start = i + 1;
+                if (line.Length == 0) continue;
+                if (batch == null) batch = new List<string>(8);
+                batch.Add(line);
+            }
+            _pending = all.Substring(start);
+            if (_pending.Length > 200000) _pending = "";
+            if (batch != null)
+            {
+                // v1.2：只入队，由游戏线程的 FTicker 取走执行；后台线程不再调 TryRunOnGameThread。
+                lock (Lock)
                 {
-                    if (all[i] != '\n') continue;
-                    string line = all.Substring(start, i - start).TrimEnd('\r');
-                    start = i + 1;
-                    if (line.Length == 0) continue;
-                    if (batch == null) batch = new List<string>(8);
-                    batch.Add(line);
-                }
-                _pending = all.Substring(start);
-                if (_pending.Length > 200000) _pending = "";
-                if (batch != null)
-                {
-                    // v1.2：只入队，由游戏线程的 FTicker 取走执行；后台线程不再调 TryRunOnGameThread。
-                    lock (Lock)
+                    for (int i = 0; i < batch.Count; i++)
                     {
-                        for (int i = 0; i < batch.Count; i++)
-                        {
-                            if (_eventQueue.Count >= 4000) { System.Threading.Interlocked.Increment(ref _eventDropped); break; }
-                            _eventQueue.Enqueue(batch[i]);
-                        }
+                        if (_eventQueue.Count >= 4000) { System.Threading.Interlocked.Increment(ref _eventDropped); break; }
+                        _eventQueue.Enqueue(batch[i]);
                     }
                 }
             }
@@ -736,6 +1113,12 @@ namespace BMWShapeBridge
         private static bool OnGameThreadTick(float deltaTime)
         {
             _lastTickMs = Environment.TickCount;
+            long costStart = 0;
+            if (_perfEnabled)
+            {
+                long costFreq;
+                try { NtQueryPerformanceCounter(out costStart, out costFreq); } catch { costStart = 0; }
+            }
             try
             {
                 int n = 0;
@@ -753,12 +1136,16 @@ namespace BMWShapeBridge
                 }
 
                 ReadControl();
+                UpdatePauseSpeedReset(Environment.TickCount);
                 if (_worldLoading) return true;
                 UpdateDirectWarnings(Environment.TickCount);
                 TrackPerf();
                 UpdatePrewarm();
                 UpdateFocusLock();
                 UpdateInvincibleLock();
+                UpdatePoiseLock();
+                if (_judgeUp || _judgeDown || _judgeLeft || _judgeRight || _judgePreHRSet)
+                    UpdateJudgeMods();
                 ApplyMenuCommand();
                 ApplyFocusPresetIfPending();
                 UpdateMenuReadout();
@@ -786,12 +1173,51 @@ namespace BMWShapeBridge
             {
                 Log("tick " + e.GetType().Name + ": " + e.Message);
             }
+            finally
+            {
+                if (_perfEnabled && costStart != 0) RecordTickCost(costStart);
+            }
             return true;
         }
 
         /// <summary>
-        /// v1.8.8：记录真实帧间隔；非 1x 时总是记录，1x 时仅在 monitor.on 时记录，
-        /// 用于同时判断降速/加速以及正常 1x 小黄龙等场景的帧率抖动。
+        /// v1.9.11：perf.on 时统计整个游戏线程回调（事件、直接 warning、绑定更新、UMG、菜单）的耗时。
+        /// 这不是 render thread 时间，也不是 GPU 时间；它是 Mod 自己给游戏线程增加的重叠成本。
+        /// </summary>
+        private static void RecordTickCost(long start)
+        {
+            try
+            {
+                long counter, freq;
+                if (NtQueryPerformanceCounter(out counter, out freq) != 0 || freq <= 0) return;
+                double ms = (double)(counter - start) * 1000.0 / (double)freq;
+                _tickCostFrames++;
+                _tickCostSumMs += ms;
+                if (ms > _tickCostMaxMs) _tickCostMaxMs = ms;
+                int now = Environment.TickCount;
+                if (_lastTickCostLogMs == 0)
+                {
+                    _lastTickCostLogMs = now;
+                    return;
+                }
+                if (now - _lastTickCostLogMs < 5000) return;
+                if (_tickCostFrames > 0)
+                {
+                    Log("COST frames=" + _tickCostFrames +
+                        " avgMs=" + (_tickCostSumMs / _tickCostFrames).ToString("0.###", CultureInfo.InvariantCulture) +
+                        " maxMs=" + _tickCostMaxMs.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+                _tickCostFrames = 0;
+                _tickCostSumMs = 0.0;
+                _tickCostMaxMs = 0.0;
+                _lastTickCostLogMs = now;
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// v1.8.8：记录真实帧间隔；非 1x 时总是记录，1x 时在 monitor.on 或 perf.on 时记录，
+        /// 用于同时判断降速/加速以及正常 1x 时的帧率/卡顿。
         /// 不走被钩住的 QueryPerformanceCounter，直接调用 ntdll 原始接口。
         /// </summary>
         private static void TrackPerf()
@@ -800,7 +1226,7 @@ namespace BMWShapeBridge
             try
             {
                 bool slow = Math.Abs(_globalSpeed - 1f) > 0.0001f;
-                if (!slow && !_monitorEnabled)
+                if (!slow && !_monitorEnabled && !_perfEnabled)
                 {
                     _perfSpeed = 1f;
                     _perfLastCounter = 0;
@@ -1004,6 +1430,36 @@ namespace BMWShapeBridge
                     _pdFailLogged = false;
                     _pdNextFind = 0;
                     _pdInWindow = false;
+                    _pdExtraInit = false;
+                    _pdLastAward = -1;
+                    _pdLastIdx = -1;
+                    _pdLastLevel = -1;
+                    _pdLastDir = -1;
+                    _pdLastStartSkill = -1;
+                    _pdLastCan = false;
+                    _gpCompObj = null;
+                    _gpArmorObj = null;
+                    _gpNextFind = 0;
+                    _gpMissingLogged = false;
+                    _gpInitLogged = false;
+                    _gpLastPreHR = false;
+                    _gpLastSuper = false;
+                    _ossCompObj = null;
+                    _ossNextFind = 0;
+                    _ossMissingLogged = false;
+                    _ossInitLogged = false;
+                    _ossLastIn = false;
+                    _ossLastSuccess = false;
+                    _stCompObj = null;
+                    _stNextFind = 0;
+                    _stMissingLogged = false;
+                    _smCompObj = null;
+                    _smDataObj = null;
+                    _smNextFind = 0;
+                    _smMissingLogged = false;
+                    _smLastPoll = 0;
+                    _smLogBudget = 400;
+                    _smSeen.Clear();
                 }
 
                 if (_pdCompObj == null)
@@ -1037,13 +1493,41 @@ namespace BMWShapeBridge
                 bool can = ReadBoolMember(_pdDataObj, "CanPreciseDodge", false);
                 int award = ReadIntMember(_pdDataObj, "CurrentAwardCount", -1);
                 int idx = ReadIntMember(_pdDataObj, "CurStateIndex", -1);
+                int level = ReadIntMember(_pdDataObj, "CurrentAwardsLevel", -1);
+                int dir = ReadIntMember(_pdDataObj, "PreciseDodgeDirection", -1);
+                int startSkill = ReadIntMember(_pdDataObj, "PreciseDodgeStartSkillId", -1);
 
                 if (!_pdInitLogged)
                 {
                     _pdInitLogged = true;
+                    _pdLastAward = award;
+                    _pdLastIdx = idx;
+                    _pdLastLevel = level;
+                    _pdLastDir = dir;
+                    _pdLastStartSkill = startSkill;
+                    _pdLastCan = can;
+                    _pdExtraInit = true;
                     Log("MON PD INIT t=" + t.ToString("0.000", CultureInfo.InvariantCulture) +
                         " tol=" + tol.ToString("0.000", CultureInfo.InvariantCulture) +
                         " can=" + (can ? 1 : 0) + " award=" + award + " idx=" + idx);
+                    Log("MON PD EXTRA level=" + level + " dir=" + dir + " start=" + startSkill +
+                        " can=" + (can ? 1 : 0));
+                    Log("MON PD combo=" + JoinInts(GetMember(_pdDataObj, "PreciseDodgeCombo")));
+                }
+                else if (_pdExtraInit &&
+                         (award != _pdLastAward || idx != _pdLastIdx || level != _pdLastLevel ||
+                          dir != _pdLastDir || startSkill != _pdLastStartSkill || can != _pdLastCan))
+                {
+                    Log("MON PD state award=" + award + " idx=" + idx + " level=" + level +
+                        " dir=" + dir + " start=" + startSkill + " can=" + (can ? 1 : 0) +
+                        " t=" + t.ToString("0.000", CultureInfo.InvariantCulture) +
+                        " mont=" + MontageName(p) + " stance=" + StanceName(p));
+                    _pdLastAward = award;
+                    _pdLastIdx = idx;
+                    _pdLastLevel = level;
+                    _pdLastDir = dir;
+                    _pdLastStartSkill = startSkill;
+                    _pdLastCan = can;
                 }
 
                 bool inWin = t > 0.0001f;
@@ -1060,7 +1544,8 @@ namespace BMWShapeBridge
                         " tol=" + tol.ToString("0.000", CultureInfo.InvariantCulture) +
                         " can=" + (can ? 1 : 0) + " award=" + award + " idx=" + idx +
                         " warn=" + wc + " showWarn=" + (_showWarn ? 1 : 0) +
-                        " keys=" + keys + " lastWarn=" + lastWarn + " ageMs=" + warnAge);
+                        " keys=" + keys + " lastWarn=" + lastWarn + " ageMs=" + warnAge +
+                        " stance=" + StanceName(p));
                 }
                 else if (!inWin && _pdInWindow)
                 {
@@ -1068,7 +1553,8 @@ namespace BMWShapeBridge
                     string lastWarn2 = string.IsNullOrEmpty(_lastWarnKey) ? "none" : ShortName(_lastWarnKey);
                     int warnAge2 = _lastWarnAtMs == 0 ? -1 : (now - _lastWarnAtMs);
                     Log("MON PD end durMs=" + (now - _pdWindowStartMs) + " warnMax=" + _pdWarnMax +
-                        " lastWarn=" + lastWarn2 + " ageMs=" + warnAge2);
+                        " lastWarn=" + lastWarn2 + " ageMs=" + warnAge2 +
+                        " stance=" + StanceName(p));
                 }
                 else if (inWin)
                 {
@@ -1078,6 +1564,9 @@ namespace BMWShapeBridge
                         Log("MON PD warnAppear warn=" + wc + " keys=" + keys);
                     if (wc > _pdWarnMax) _pdWarnMax = wc;
                 }
+                UpdateGpMonitor(p, now);
+                UpdateOssGpMonitor(p, now);
+                UpdateSkillMapMonitor(p, now);
             }
             catch (Exception e)
             {
@@ -1089,6 +1578,243 @@ namespace BMWShapeBridge
                 _pdCompObj = null;
                 _pdDataObj = null;
                 _pdNextFind = Environment.TickCount + 1000;
+            }
+        }
+
+        private static string MontageName(ABGUCharacter p)
+        {
+            try
+            {
+                if (p == null) return "?";
+                UAnimMontage m = p.GetCurrentMontage();
+                if (m != null) return ShortName(m.GetFullName(null));
+            }
+            catch { }
+            return "?";
+        }
+
+        private static string JoinInts(object obj)
+        {
+            IEnumerable list = obj as IEnumerable;
+            if (list == null) return "?";
+            StringBuilder sb = new StringBuilder();
+            int n = 0;
+            try
+            {
+                foreach (object o in list)
+                {
+                    if (o == null) continue;
+                    if (sb.Length > 0) sb.Append(',');
+                    sb.Append(Convert.ToString(o, CultureInfo.InvariantCulture));
+                    if (++n >= 24)
+                    {
+                        sb.Append(",...");
+                        break;
+                    }
+                }
+            }
+            catch { return "?"; }
+            return sb.Length == 0 ? "[]" : sb.ToString();
+        }
+
+        /// <summary>
+        /// v1.10.2（仅 monitor.on）：读取当前架势（StanceType_Combo：Heavy/PROP/POKE）。
+        /// 用来验证“劈棍=识破、戳棍=退寸”的分离方案；只读。
+        /// </summary>
+        private static string StanceName(ABGUCharacter p)
+        {
+            try
+            {
+                if (_stCompObj == null)
+                {
+                    int now = Environment.TickCount;
+                    if (now < _stNextFind) return "?";
+                    _stCompObj = FindActorCsComponent(p, "BUS_PlayerInputActionComp");
+                    if (_stCompObj == null)
+                    {
+                        _stNextFind = now + 1000;
+                        if (!_stMissingLogged)
+                        {
+                            _stMissingLogged = true;
+                            Log("MON STANCECOMP missing");
+                        }
+                        return "?";
+                    }
+                    Log("MON STANCECOMP found type=" + _stCompObj.GetType().Name);
+                }
+                object prd = GetMember(_stCompObj, "PlayerRoleData");
+                object role = GetMember(prd, "RoleData");
+                object cs = GetMember(role, "RoleCs");
+                object actor = GetMember(cs, "Actor");
+                object wear = GetMember(actor, "Wear");
+                object stance = GetMember(wear, "Stance");
+                if (stance == null) return "?";
+                return Convert.ToInt32(stance, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            }
+            catch { return "?"; }
+        }
+
+        /// <summary>
+        /// v1.10.1（仅 monitor.on）：监测 BUC_ArmorData.PreHRCounterattacking 的开关，
+        /// 用来确认识破/退寸的 GP 窗口什么时候真正为 true，以及是否带 SuperArmor。
+        /// 不读写游戏逻辑，只记录。测试变量名时和 PD/OSS 日志按时间对照。
+        /// </summary>
+        private static void UpdateGpMonitor(ABGUCharacter p, int now)
+        {
+            if (_gpArmorObj == null)
+            {
+                if (_gpCompObj == null)
+                {
+                    if (now < _gpNextFind) return;
+                    _gpCompObj = FindActorCsComponent(p, "BUS_ArmorCompImpl");
+                    if (_gpCompObj == null)
+                    {
+                        _gpNextFind = now + 1000;
+                        if (!_gpMissingLogged)
+                        {
+                            _gpMissingLogged = true;
+                            Log("MON GPCOMP missing");
+                        }
+                        return;
+                    }
+                    Log("MON GPCOMP found type=" + _gpCompObj.GetType().Name);
+                    _gpInitLogged = false;
+                }
+                _gpArmorObj = GetMember(_gpCompObj, "ArmorData");
+                if (_gpArmorObj == null) return;
+            }
+            bool pre = ReadBoolMember(_gpArmorObj, "PreHRCounterattacking", false);
+            bool sup = ReadBoolMember(_gpArmorObj, "PreHRCounterattackingUsingSuperArmor", false);
+            if (!_gpInitLogged)
+            {
+                _gpInitLogged = true;
+                _gpLastPreHR = pre;
+                _gpLastSuper = sup;
+                Log("MON GP INIT preHR=" + (pre ? 1 : 0) + " super=" + (sup ? 1 : 0) +
+                    " mont=" + MontageName(p) + " stance=" + StanceName(p));
+                return;
+            }
+            if (pre != _gpLastPreHR || sup != _gpLastSuper)
+            {
+                Log("MON GP window " + (pre ? "ON" : "OFF") +
+                    " preHR=" + (pre ? 1 : 0) + " super=" + (sup ? 1 : 0) +
+                    " mont=" + MontageName(p) + " stance=" + StanceName(p));
+                _gpLastPreHR = pre;
+                _gpLastSuper = sup;
+            }
+        }
+
+        /// <summary>
+        /// v1.10.1（仅 monitor.on）：读取 BUS_OSSTriggerComp._GPEvent 的 bInGPSkill/bSuccess。
+        /// 游戏只在映射技能 10705 时进入 GP，并在 BuffID_GPSuccess(288) 加入时把 bSuccess 置 1。
+        /// 结构体字段每次都要重新从组件取（装箱副本不会原地更新）。
+        /// </summary>
+        private static void UpdateOssGpMonitor(ABGUCharacter p, int now)
+        {
+            if (_ossCompObj == null)
+            {
+                if (now < _ossNextFind) return;
+                _ossCompObj = FindActorCsComponent(p, "BUS_OSSTriggerComp");
+                if (_ossCompObj == null)
+                {
+                    _ossNextFind = now + 1000;
+                    if (!_ossMissingLogged)
+                    {
+                        _ossMissingLogged = true;
+                        Log("MON OSSCOMP missing");
+                    }
+                    return;
+                }
+                Log("MON OSSCOMP found type=" + _ossCompObj.GetType().Name);
+                _ossInitLogged = false;
+            }
+            object ev = GetMember(_ossCompObj, "_GPEvent");
+            if (ev == null) return;
+            bool inGp = ReadBoolMember(ev, "bInGPSkill", false);
+            bool success = ReadBoolMember(ev, "bSuccess", false);
+            if (!_ossInitLogged)
+            {
+                _ossInitLogged = true;
+                _ossLastIn = inGp;
+                _ossLastSuccess = success;
+                Log("MON GP OSS INIT in=" + (inGp ? 1 : 0) + " success=" + (success ? 1 : 0) +
+                    " mont=" + MontageName(p) + " stance=" + StanceName(p));
+                return;
+            }
+            if (inGp != _ossLastIn || success != _ossLastSuccess)
+            {
+                Log("MON GP OSS in=" + (inGp ? 1 : 0) + " success=" + (success ? 1 : 0) +
+                    " mont=" + MontageName(p) + " stance=" + StanceName(p));
+                _ossLastIn = inGp;
+                _ossLastSuccess = success;
+            }
+        }
+
+        /// <summary>
+        /// v1.10.2（仅 monitor.on）：读取 BUS_SkillMappingComp.SkillMappingData.SkillMappingInstsList。
+        /// 只记录映射结果（OriginSkillID -> 结果技能ID/蒙太奇）发生变化的条目，用来确认
+        /// 翻滚/定身走的是哪个技能映射、以及定身→瞬击对应哪些 ID。最多写 400 条。
+        /// </summary>
+        private static void UpdateSkillMapMonitor(ABGUCharacter p, int now)
+        {
+            if (now - _smLastPoll < 100) return;
+            _smLastPoll = now;
+            try
+            {
+                if (_smCompObj == null)
+                {
+                    if (now < _smNextFind) return;
+                    _smCompObj = FindActorCsComponent(p, "BUS_SkillMappingComp");
+                    if (_smCompObj == null)
+                    {
+                        _smNextFind = now + 1000;
+                        if (!_smMissingLogged)
+                        {
+                            _smMissingLogged = true;
+                            Log("MON SMCOMP missing");
+                        }
+                        return;
+                    }
+                    Log("MON SMCOMP found type=" + _smCompObj.GetType().Name);
+                }
+                if (_smDataObj == null)
+                {
+                    _smDataObj = GetMember(_smCompObj, "SkillMappingData");
+                    if (_smDataObj == null) return;
+                }
+                object listObj = GetMember(_smDataObj, "SkillMappingInstsList");
+                IEnumerable list = listObj as IEnumerable;
+                if (list == null) return;
+                foreach (object item in list)
+                {
+                    if (item == null) continue;
+                    int main = ReadIntMember(item, "_mainSkillID", -1);
+                    int result = ReadIntMember(item, "_curResultSkillID", -1);
+                    if (main < 0 || result < 0) continue;
+                    string mont = GetMember(item, "_curResultMontage") as string ?? "";
+                    string section = GetMember(item, "_curResultSectionName") as string ?? "";
+                    string sig = result + "|" + mont + "|" + section;
+                    string old = null;
+                    bool had = _smSeen.TryGetValue(main, out old);
+                    if (had && old == sig) continue;
+                    _smSeen[main] = sig;
+                    if (_smLogBudget <= 0) continue;
+                    _smLogBudget--;
+                    Log("MON SKILLMAP main=" + main + " result=" + result +
+                        " mont=" + ShortName(mont) + " section=" + section +
+                        (had ? " changed=1" : "") + " stance=" + StanceName(p));
+                }
+            }
+            catch (Exception e)
+            {
+                _smCompObj = null;
+                _smDataObj = null;
+                _smNextFind = now + 1000;
+                if (!_smMissingLogged)
+                {
+                    _smMissingLogged = true;
+                    Log("MON SM fail " + e.GetType().Name + ": " + e.Message);
+                }
             }
         }
 
@@ -1108,6 +1834,12 @@ namespace BMWShapeBridge
                 string sfxKind = null;
                 bool focusLock = _focusLock;
                 bool invincible = _invincible;
+                bool poise = _poiseEnabled;
+                bool judgeUp = _judgeUp;
+                bool judgeDown = _judgeDown;
+                bool judgeLeft = _judgeLeft;
+                bool judgeRight = _judgeRight;
+                float parsedGlobal = -1f;
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string s = lines[i].Trim();
@@ -1136,11 +1868,16 @@ namespace BMWShapeBridge
                     else if (s.StartsWith("show_bpod=", StringComparison.Ordinal)) _showBpod = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("focus_lock=", StringComparison.Ordinal)) focusLock = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("invincible=", StringComparison.Ordinal)) invincible = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("poise=", StringComparison.Ordinal)) poise = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("judge_up=", StringComparison.Ordinal)) judgeUp = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("judge_down=", StringComparison.Ordinal)) judgeDown = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("judge_left=", StringComparison.Ordinal)) judgeLeft = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("judge_right=", StringComparison.Ordinal)) judgeRight = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("global=", StringComparison.Ordinal))
                     {
                         float g;
                         if (float.TryParse(s.Substring(7), NumberStyles.Float, CultureInfo.InvariantCulture, out g) && g > 0f)
-                            _globalSpeed = g;
+                            parsedGlobal = g;
                     }
                     else if (s.StartsWith("slow_speed=", StringComparison.Ordinal))
                     {
@@ -1184,25 +1921,80 @@ namespace BMWShapeBridge
                     _lastFocusLog = 0;
                     Log("FOCUS lock " + (_focusLock ? "ON" : "OFF"));
                 }
+                // v1.10.0：自动安全回 1x 进行中时，即使 Lua 旧状态还在写 10x，也保持在 1x；
+                // 等 Lua 处理 speed_safe 后把 control 的 global 写成 1，才确认（ack）并清除 pending。
+                bool safeAck = false;
+                if (_autoSafeSpeedPending)
+                {
+                    if (parsedGlobal >= 0f && parsedGlobal <= 1.0001f)
+                    {
+                        _autoSafeSpeedPending = false;
+                        safeAck = true;
+                    }
+                    _globalSpeed = 1f;
+                }
+                else if (parsedGlobal > 0f)
+                {
+                    _globalSpeed = parsedGlobal;
+                }
                 // v1.8.1：SetSpeed 内部按需安装 native 钩子；1x 时这里什么都不装。
                 NativeSpeed.SetSpeed(_globalSpeed, Log);
+                if (safeAck) Log("SPEED SAFE ack");
                 if (invincible != _invincible)
                 {
                     _invincible = invincible;
                     _invincibleFailLogged = false;
                     if (_invincible)
                     {
-                        _invincibleInit = false;
                         _invincibleRestore = false;
+                        _invincibleImmuneLogged = false;
                         _lastInvincibleLog = 0;
                         Log("INVINCIBLE ON");
                     }
                     else
                     {
-                        _invincibleRestore = _invincibleInit;
-                        _invincibleInit = false;
-                        Log("INVINCIBLE OFF" + (_invincibleRestore ? " (restore pending)" : ""));
+                        _invincibleRestore = _invincibleImmuneOwned;
+                        Log("INVINCIBLE OFF" + (_invincibleRestore ? " (remove pending)" : ""));
                     }
+                }
+                if (poise != _poiseEnabled)
+                {
+                    _poiseEnabled = poise;
+                    _poiseFailLogged = false;
+                    if (_poiseEnabled)
+                    {
+                        _poiseChecked = false;
+                        _poiseImmueLogged = false;
+                        _poiseRestore = false;
+                        Log("POISE ON");
+                    }
+                    else
+                    {
+                        _poiseRestore = true;
+                        Log("POISE OFF");
+                    }
+                }
+                if (judgeUp != _judgeUp)
+                {
+                    _judgeUp = judgeUp;
+                    _judgeLastMontage = "";
+                    Log("JUDGE up(shiPo) " + (judgeUp ? "ON" : "OFF"));
+                }
+                if (judgeDown != _judgeDown)
+                {
+                    _judgeDown = judgeDown;
+                    _judgeLastMontage = "";
+                    Log("JUDGE down(tuiCun) " + (judgeDown ? "ON" : "OFF"));
+                }
+                if (judgeLeft != _judgeLeft)
+                {
+                    _judgeLeft = judgeLeft;
+                    Log("JUDGE left(shanShen) " + (judgeLeft ? "ON" : "OFF"));
+                }
+                if (judgeRight != _judgeRight)
+                {
+                    _judgeRight = judgeRight;
+                    Log("JUDGE right(dingShen) " + (judgeRight ? "ON" : "OFF"));
                 }
                 if (sfxSeq >= 0)
                 {
@@ -1565,12 +2357,12 @@ namespace BMWShapeBridge
 
             // v1.4：投射物 10Hz 采样（火球只活 0.5 秒也能采到 4~5 个点）；
             // 身体/法术场 2Hz 采样即可。
-            if (now - _lastPStateProj > 100)
+            if (_diagEnabled && now - _lastPStateProj > 100)
             {
                 _lastPStateProj = now;
                 DumpProjectilePState();
             }
-            if (now - _lastPStateBody > 500)
+            if (_diagEnabled && now - _lastPStateBody > 500)
             {
                 _lastPStateBody = now;
                 DumpBodyPState();
@@ -1633,7 +2425,25 @@ namespace BMWShapeBridge
 
         private static void UpdateBindings()
         {
-            int now = Environment.TickCount;
+            if (_lastWorld == null) return;
+            bool frameOk = HitboxWidgetFactory.BeginFrame(_lastWorld);
+            if (!frameOk)
+            {
+                if (Bindings.Count > 0 && !_canvasLostLogged)
+                {
+                    _canvasLostLogged = true;
+                    Log("CANVAS LOST, skip UMG updates bindings=" + Bindings.Count);
+                }
+                return;
+            }
+            _canvasLostLogged = false;
+            if (Bindings.Count == 0)
+            {
+                HitboxWidgetFactory.EndFrame();
+                return;
+            }
+            try
+            {
             for (int i = Bindings.Count - 1; i >= 0; i--)
             {
                 Binding b = Bindings[i];
@@ -1757,6 +2567,8 @@ namespace BMWShapeBridge
                 float age = (float)(_animMs - b.BornMs);
                 float expand = b.GrowMs > 0 ? (float)b.GrowMs : 22f;
                 float decay = b.FadeMs > 0 ? (float)b.FadeMs : 130f;
+                bool applyColor = !b.ColorSteady;
+                if (age > (expand > decay ? expand : decay)) b.ColorSteady = true;
                 float w;
                 if (age <= expand)
                 {
@@ -1806,28 +2618,36 @@ namespace BMWShapeBridge
                 float my = (float)((a.mY + e.mY) * 0.5);
                 float angle = (float)(Math.Atan2(dy, dx) * 180.0 / Math.PI);
 
-                if (b.Glow4 != null) SetLine(b.Glow4, mx, my, len, glow3Thick * 1.35f, angle, glow3C);
-                if (b.Glow3 != null) SetLine(b.Glow3, mx, my, len, glow3Thick, angle, glow3C);
-                if (b.Glow2 != null) SetLine(b.Glow2, mx, my, len, glow2Thick, angle, glow2C);
-                if (b.Glow != null) SetLine(b.Glow, mx, my, len, glowThick, angle, glowC);
-                SetLine(b.Core, mx, my, len, coreThick, angle, coreC);
+                if (b.Glow4 != null) SetLine(b.Glow4, b.Glow4Slot, mx, my, len, glow3Thick * 1.35f, angle, glow3C, applyColor);
+                if (b.Glow3 != null) SetLine(b.Glow3, b.Glow3Slot, mx, my, len, glow3Thick, angle, glow3C, applyColor);
+                if (b.Glow2 != null) SetLine(b.Glow2, b.Glow2Slot, mx, my, len, glow2Thick, angle, glow2C, applyColor);
+                if (b.Glow != null) SetLine(b.Glow, b.GlowSlot, mx, my, len, glowThick, angle, glowC, applyColor);
+                SetLine(b.Core, b.CoreSlot, mx, my, len, coreThick, angle, coreC, applyColor);
                 SetVisible(b, true);
+            }
+            }
+            finally
+            {
+                HitboxWidgetFactory.EndFrame();
             }
         }
 
-        private static void SetLine(UBorder box, float x, float y, float len, float thick, float angle, FLinearColor color)
+        private static void SetLine(UBorder box, UCanvasPanelSlot slot, float x, float y, float len, float thick,
+                                    float angle, FLinearColor color, bool setColor)
         {
             if (box == null) return;
-            UCanvasPanelSlot slot = box.Slot as UCanvasPanelSlot;
+            if (slot == null) slot = box.Slot as UCanvasPanelSlot;
             if (slot == null) return;
             slot.SetPosition(new FVector2D { mX = x, mY = y });
             slot.SetSize(new FVector2D { mX = len, mY = thick });
             box.SetRenderTransformAngle(angle);
-            box.SetBrushColor(color);
+            if (setColor) box.SetBrushColor(color);
         }
 
         private static void SetVisible(Binding b, bool visible)
         {
+            if (b == null || b.Shown == visible) return;
+            b.Shown = visible;
             ESlateVisibility v = visible ? ESlateVisibility.Visible : ESlateVisibility.Collapsed;
             try { if (b.Core != null) b.Core.SetVisibility(v); } catch { }
             try { if (b.Glow != null) b.Glow.SetVisibility(v); } catch { }
@@ -2992,6 +3812,13 @@ namespace BMWShapeBridge
             b.Glow2 = glow2Box;
             b.Glow3 = glow3Box;
             b.Glow4 = null;
+            b.CoreSlot = core.Slot as UCanvasPanelSlot;
+            b.GlowSlot = glowBox == null ? null : glowBox.Slot as UCanvasPanelSlot;
+            b.Glow2Slot = glow2Box == null ? null : glow2Box.Slot as UCanvasPanelSlot;
+            b.Glow3Slot = glow3Box == null ? null : glow3Box.Slot as UCanvasPanelSlot;
+            b.Glow4Slot = null;
+            b.Shown = false;
+            b.ColorSteady = false;
             b.Key = key;
             b.Warning = warning;
             b.Thickness = thick;
@@ -4306,7 +5133,7 @@ namespace BMWShapeBridge
                         " warnBlue=" + (dodgeWarning ? 1 : 0) +
                         " skipDupDmg=" + (skipDuplicateDamage ? 1 : 0));
                 }
-                if (shape == 2) LogProjectileComps(rec, p, comps);
+                if (_diagEnabled && shape == 2) LogProjectileComps(rec, p, comps);
                 if (customMeshName.Length > 0)
                     Log("CHECKMESH " + ShortName(rec.Name) + " " + customMeshName);
             }
@@ -5112,7 +5939,11 @@ namespace BMWShapeBridge
             }
         }
 
-        /// <summary>v1.7.2：无敌 = 伤害减免当前值 100%（DmgDef=10000）。关闭时恢复原值。</summary>
+        /// <summary>
+        /// v1.10.0/v1.11.0：真正的无敌 = 游戏原生 ImmueDamage(1) 状态，所有普通伤害在
+        /// IsDamageValid 处判无效。自定义减伤与 DmgDef 写入已删除（实测 BGUSetAttrValue
+        /// 对 DmgDef 不落地，真免伤来自 ImmueDamage，且 DmgDef 最高只能减 80%）。
+        /// </summary>
         private static void UpdateInvincibleLock()
         {
             if (!_invincible && !_invincibleRestore) return;
@@ -5125,30 +5956,35 @@ namespace BMWShapeBridge
             {
                 if (_invincible)
                 {
-                    float cur = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgDef);
-                    if (!_invincibleInit)
+                    bool immune = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, EBGUSimpleState.ImmueDamage);
+                    if (!immune)
                     {
-                        _savedDmgDef = cur;
-                        _invincibleInit = true;
-                        Log("INVINCIBLE save dmgdef=" + cur.ToString("F1", CultureInfo.InvariantCulture));
-                    }
-                    if (cur < 9999.5f)
-                    {
-                        BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.DmgDef, 10000f);
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueDamage, false);
+                        _invincibleImmuneOwned = true;
                         if (now - _lastInvincibleLog > 1000)
                         {
                             _lastInvincibleLog = now;
-                            Log("INVINCIBLE set dmgdef " + cur.ToString("F1", CultureInfo.InvariantCulture) + " -> 10000");
+                            Log("INVINCIBLE add ImmueDamage (1)");
                         }
+                    }
+                    if (!_invincibleImmuneLogged)
+                    {
+                        _invincibleImmuneLogged = true;
+                        bool after = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, EBGUSimpleState.ImmueDamage);
+                        Log("INVINCIBLE immune=" + (after ? "1 (ImmueDamage active)" : "0 (ImmueDamage missing)"));
                     }
                     _invincibleFailLogged = false;
                 }
                 else if (_invincibleRestore)
                 {
-                    BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.DmgDef, _savedDmgDef);
+                    if (_invincibleImmuneOwned)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueDamage, true);
+                        _invincibleImmuneOwned = false;
+                        Log("INVINCIBLE remove ImmueDamage");
+                    }
                     _invincibleRestore = false;
-                    _invincibleInit = false;
-                    Log("INVINCIBLE restored dmgdef=" + _savedDmgDef.ToString("F1", CultureInfo.InvariantCulture));
+                    Log("INVINCIBLE off done");
                 }
             }
             catch (Exception e)
@@ -5157,6 +5993,512 @@ namespace BMWShapeBridge
                 {
                     _invincibleFailLogged = true;
                     Log("INVINCIBLE fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// v1.11.0：霸体改为游戏原生 EBGUSimpleState.ImmueStiff(17)。
+        /// 原因：实机日志显示 Tenacity 经 BGUSetAttrValue 写入后立即读回仍为 0.00，属性写不落地；
+        /// ImmueStiff 在 CalcStiffLevel 中直接返回 -1，且与 ImmueDamage 同走
+        /// Evt_UnitSetSimpleState，不依赖属性计算。只移除本 Mod 自己加上的状态。
+        /// </summary>
+        private static void UpdatePoiseLock()
+        {
+            if (!_poiseEnabled && !_poiseRestore) return;
+            int now = Environment.TickCount;
+            if (now - _lastPoiseApply < 50) return;
+            _lastPoiseApply = now;
+            ABGUCharacter p = FindFocusPlayer();
+            if (p == null) return;
+            try
+            {
+                if (_poiseEnabled)
+                {
+                    bool has = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, EBGUSimpleState.ImmueStiff);
+                    if (!_poiseChecked)
+                    {
+                        _poiseChecked = true;
+                        if (!has)
+                        {
+                            BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueStiff, false);
+                            _poiseImmueOwned = true;
+                            Log("POISE add ImmueStiff (17)");
+                        }
+                        else
+                        {
+                            Log("POISE ImmueStiff already=1");
+                        }
+                    }
+                    else if (!has)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueStiff, false);
+                        _poiseImmueOwned = true;
+                        if (now - _lastPoiseLog > 1000)
+                        {
+                            _lastPoiseLog = now;
+                            Log("POISE re-add ImmueStiff (17)");
+                        }
+                    }
+                    if (!_poiseImmueLogged)
+                    {
+                        _poiseImmueLogged = true;
+                        bool after = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, EBGUSimpleState.ImmueStiff);
+                        Log("POISE immuneStiff=" + (after ? "1" : "0"));
+                    }
+                    _poiseFailLogged = false;
+                }
+                else if (_poiseRestore)
+                {
+                    if (_poiseImmueOwned)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueStiff, true);
+                        _poiseImmueOwned = false;
+                        Log("POISE remove ImmueStiff");
+                    }
+                    _poiseRestore = false;
+                    _poiseChecked = false;
+                    _poiseImmueLogged = false;
+                    Log("POISE off done");
+                }
+            }
+            catch (Exception e)
+            {
+                if (!_poiseFailLogged)
+                {
+                    _poiseFailLogged = true;
+                    Log("POISE fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// v1.11.0：四箭头判定修改。
+        /// 上=识破（劈棍架势的重棍）、下=退寸（戳棍架势的重棍）、左=翻滚必闪身、
+        /// 右=定身法必出瞬击（技能映射 10518）。
+        /// GP 用原地 PreHR 窗口；翻滚/定身用事件钩子只在该输入事件内临时打开
+        /// PreciseDodgeData 窗口，避免左右两个开关互相串扰。
+        /// </summary>
+        private static void UpdateJudgeMods()
+        {
+            try
+            {
+                ABGUCharacter p = FindFocusPlayer();
+                if (p == null) return;
+                long addr = 0;
+                try { addr = p.GetAddress().ToInt64(); } catch { }
+                if (addr != 0 && addr != _judgePlayerAddr)
+                {
+                    RemoveJudgeHooks();
+                    ResetJudgeState();
+                    _judgePlayerAddr = addr;
+                }
+                int now = Environment.TickCount;
+                EnsureJudgeHooks(p, now);
+                UpdateJudgeGp(p, now);
+            }
+            catch (Exception e)
+            {
+                if (!_judgeHookFailLogged)
+                {
+                    _judgeHookFailLogged = true;
+                    Log("JUDGE fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        private static void ResetJudgeState()
+        {
+            _judgeArmorComp = null;
+            _judgeArmorData = null;
+            _judgeNextFind = 0;
+            _judgeCompMissingLogged = false;
+            _judgePdComp = null;
+            _judgePdData = null;
+            _judgePdNextFind = 0;
+            _judgePdMissingLogged = false;
+            _judgeLastMontage = "";
+            _judgePreHRSet = false;
+            _judgeHooksInstalled = false;
+            _judgeRollEvent = null;
+            _judgeMapEvent = null;
+            _judgeRollPre = null;
+            _judgeRollPost = null;
+            _judgeMapPre = null;
+            _judgeMapPost = null;
+            _judgeRollHookSeen = false;
+            _judgeMapHookSeen = false;
+            _judgeHookLastCheck = 0;
+            _stCompObj = null;
+            _stNextFind = 0;
+            _stMissingLogged = false;
+            _judgeRollSaves.Clear();
+            _judgeMapSaves.Clear();
+        }
+
+        private static bool ChainHas(Delegate chain, string typeName, string methodName)
+        {
+            if (chain == null) return false;
+            try
+            {
+                Delegate[] list = chain.GetInvocationList();
+                for (int i = 0; i < list.Length; i++)
+                {
+                    MethodInfo mi = list[i].Method;
+                    if (mi != null && mi.Name == methodName && mi.DeclaringType != null &&
+                        mi.DeclaringType.Name == typeName)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool ChainHasMethod(Delegate chain, string methodName)
+        {
+            if (chain == null) return false;
+            try
+            {
+                Delegate[] list = chain.GetInvocationList();
+                for (int i = 0; i < list.Length; i++)
+                {
+                    if (list[i].Method != null && list[i].Method.Name == methodName) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void EnsureJudgeHooks(ABGUCharacter p, int now)
+        {
+            if (_judgeHooksInstalled) return;
+            if (now - _judgeHookLastCheck < 250) return;
+            _judgeHookLastCheck = now;
+            try
+            {
+                if (_judgeRollEvent == null)
+                {
+                    object pd = GetJudgePreciseData(p);
+                    if (pd == null || _judgePdComp == null) return;
+                    object pdEvents = GetMember(_judgePdComp, "BUSEventCollection");
+                    if (pdEvents == null) return;
+                    _judgeRollEvent = GetMember(pdEvents, "Evt_BeginPreciseDodge");
+                    if (_judgeRollEvent == null) return;
+                }
+                if (_judgeMapEvent == null)
+                {
+                    object smComp = FindActorCsComponent(p, "BUS_SkillMappingComp");
+                    if (smComp == null) return;
+                    object smEvents = GetMember(smComp, "BUSEventCollection");
+                    if (smEvents == null) return;
+                    _judgeMapEvent = GetMember(smEvents, "Evt_OnSkillMappingStart");
+                    if (_judgeMapEvent == null) return;
+                }
+
+                Delegate rollChain = GetMember(_judgeRollEvent, "_MultiCastDel") as Delegate;
+                Delegate mapChain = GetMember(_judgeMapEvent, "_MultiCastDel") as Delegate;
+                // 等游戏自己的组件完成订阅后再插到链首/链尾，保证 pre 在 TryPreciseDodge/
+                // OnSkillMappingStart 之前、post 在它们之后。
+                if (!ChainHas(rollChain, "BUS_PreciseDodgeComp", "TryPreciseDodge")) return;
+                if (!ChainHas(mapChain, "BUS_SkillMappingComp", "OnSkillMappingStart")) return;
+                if (ChainHasMethod(rollChain, "JudgeOnRollPre") ||
+                    ChainHasMethod(mapChain, "JudgeOnMapPre"))
+                {
+                    _judgeHooksInstalled = true;
+                    return;
+                }
+
+                _judgeRollPre = new b1.EventDelDefine.Del_TriggerRollSkill(JudgeOnRollPre);
+                _judgeRollPost = new b1.EventDelDefine.Del_TriggerRollSkill(JudgeOnRollPost);
+                _judgeMapPre = new b1.EventDelDefine.Del_OnSkillMappingStart(JudgeOnMapPre);
+                _judgeMapPost = new b1.EventDelDefine.Del_OnSkillMappingStart(JudgeOnMapPost);
+
+                Delegate newRoll = Delegate.Combine(_judgeRollPre, rollChain);
+                newRoll = Delegate.Combine(newRoll, _judgeRollPost);
+                Delegate newMap = Delegate.Combine(_judgeMapPre, mapChain);
+                newMap = Delegate.Combine(newMap, _judgeMapPost);
+                if (!SetMember(_judgeRollEvent, "_MultiCastDel", newRoll) ||
+                    !SetMember(_judgeMapEvent, "_MultiCastDel", newMap))
+                {
+                    Log("JUDGE hook install failed (delegate field)");
+                    return;
+                }
+                _judgeHooksInstalled = true;
+                _judgeRollHookSeen = false;
+                _judgeMapHookSeen = false;
+                Log("JUDGE hooks installed rollHandlers=" + rollChain.GetInvocationList().Length +
+                    " mapHandlers=" + mapChain.GetInvocationList().Length);
+            }
+            catch (Exception e)
+            {
+                if (!_judgeHookFailLogged)
+                {
+                    _judgeHookFailLogged = true;
+                    Log("JUDGE hook fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        private static void RemoveJudgeHooks()
+        {
+            try
+            {
+                if (_judgeRollEvent != null && _judgeRollPre != null && _judgeRollPost != null)
+                {
+                    Delegate ch = GetMember(_judgeRollEvent, "_MultiCastDel") as Delegate;
+                    if (ch != null)
+                    {
+                        ch = Delegate.Remove(ch, _judgeRollPre);
+                        ch = Delegate.Remove(ch, _judgeRollPost);
+                        SetMember(_judgeRollEvent, "_MultiCastDel", ch);
+                    }
+                }
+                if (_judgeMapEvent != null && _judgeMapPre != null && _judgeMapPost != null)
+                {
+                    Delegate ch = GetMember(_judgeMapEvent, "_MultiCastDel") as Delegate;
+                    if (ch != null)
+                    {
+                        ch = Delegate.Remove(ch, _judgeMapPre);
+                        ch = Delegate.Remove(ch, _judgeMapPost);
+                        SetMember(_judgeMapEvent, "_MultiCastDel", ch);
+                    }
+                }
+            }
+            catch { }
+            _judgeHooksInstalled = false;
+        }
+
+        private static void JudgeOnRollPre(b1.ESkillDirection dir)
+        {
+            JudgeSave save = new JudgeSave();
+            try
+            {
+                if (!_judgeRollHookSeen)
+                {
+                    _judgeRollHookSeen = true;
+                    Log("JUDGE hook roll event seen");
+                }
+                if (_judgeLeft)
+                {
+                    ABGUCharacter p = FindFocusPlayer();
+                    object data = p == null ? null : GetJudgePreciseData(p);
+                    if (data != null)
+                    {
+                        float t = ReadFloatMember(data, "CurrentPreciseDodgeTimeSeconds", float.NaN);
+                        bool can = ReadBoolMember(data, "CanPreciseDodge", false);
+                        if (!float.IsNaN(t))
+                        {
+                            const float forced = 0.03f;
+                            save.Active = true;
+                            save.Time = t;
+                            save.Can = can;
+                            save.ForcedTime = forced;
+                            SetMember(data, "CurrentPreciseDodgeTimeSeconds", forced);
+                            SetMember(data, "CanPreciseDodge", true);
+                            int now = Environment.TickCount;
+                            if (now - _judgeLastHookLogMs > 1000)
+                            {
+                                _judgeLastHookLogMs = now;
+                                Log("JUDGE left(shanShen) force roll t=" + t.ToString("0.000", CultureInfo.InvariantCulture) +
+                                    " can=" + (can ? 1 : 0));
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            _judgeRollSaves.Push(save);
+        }
+
+        private static void JudgeOnRollPost(b1.ESkillDirection dir)
+        {
+            try
+            {
+                if (_judgeRollSaves.Count == 0) return;
+                JudgeSave save = _judgeRollSaves.Pop();
+                if (!save.Active) return;
+                ABGUCharacter p = FindFocusPlayer();
+                object data = p == null ? null : GetJudgePreciseData(p);
+                if (data == null) return;
+                float cur = ReadFloatMember(data, "CurrentPreciseDodgeTimeSeconds", float.NaN);
+                bool curCan = ReadBoolMember(data, "CanPreciseDodge", false);
+                if (!float.IsNaN(cur) && Math.Abs(cur - save.ForcedTime) < 1e-4f &&
+                    Math.Abs(cur - save.Time) > 1e-4f)
+                    SetMember(data, "CurrentPreciseDodgeTimeSeconds", save.Time);
+                if (curCan && !save.Can) SetMember(data, "CanPreciseDodge", false);
+            }
+            catch { }
+        }
+
+        private static void JudgeOnMapPre(int skillId, b1.ESkillDirection dir)
+        {
+            JudgeSave save = new JudgeSave();
+            try
+            {
+                if (!_judgeMapHookSeen)
+                {
+                    _judgeMapHookSeen = true;
+                    Log("JUDGE hook map event seen");
+                }
+                if (_judgeRight && skillId == 10518)
+                {
+                    ABGUCharacter p = FindFocusPlayer();
+                    object data = p == null ? null : GetJudgePreciseData(p);
+                    if (data != null)
+                    {
+                        float t = ReadFloatMember(data, "CurrentPreciseDodgeTimeSeconds", float.NaN);
+                        bool can = ReadBoolMember(data, "CanPreciseDodge", false);
+                        if (!float.IsNaN(t))
+                        {
+                            const float forced = 0.03f;
+                            save.Active = true;
+                            save.Time = t;
+                            save.Can = can;
+                            save.ForcedTime = forced;
+                            SetMember(data, "CurrentPreciseDodgeTimeSeconds", forced);
+                            SetMember(data, "CanPreciseDodge", true);
+                            int now = Environment.TickCount;
+                            if (now - _judgeLastHookLogMs > 1000)
+                            {
+                                _judgeLastHookLogMs = now;
+                                Log("JUDGE right(dingShen) force map skill=" + skillId +
+                                    " t=" + t.ToString("0.000", CultureInfo.InvariantCulture) +
+                                    " can=" + (can ? 1 : 0));
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            _judgeMapSaves.Push(save);
+        }
+
+        private static void JudgeOnMapPost(int skillId, b1.ESkillDirection dir)
+        {
+            try
+            {
+                if (_judgeMapSaves.Count == 0) return;
+                JudgeSave save = _judgeMapSaves.Pop();
+                if (!save.Active) return;
+                ABGUCharacter p = FindFocusPlayer();
+                object data = p == null ? null : GetJudgePreciseData(p);
+                if (data == null) return;
+                float cur = ReadFloatMember(data, "CurrentPreciseDodgeTimeSeconds", float.NaN);
+                bool curCan = ReadBoolMember(data, "CanPreciseDodge", false);
+                if (!float.IsNaN(cur) && Math.Abs(cur - save.ForcedTime) < 1e-4f &&
+                    Math.Abs(cur - save.Time) > 1e-4f)
+                    SetMember(data, "CurrentPreciseDodgeTimeSeconds", save.Time);
+                if (curCan && !save.Can) SetMember(data, "CanPreciseDodge", false);
+            }
+            catch { }
+        }
+
+        private static object GetJudgePreciseData(ABGUCharacter p)
+        {
+            if (_judgePdData != null) return _judgePdData;
+            int now = Environment.TickCount;
+            if (now < _judgePdNextFind) return null;
+            if (_judgePdComp == null)
+            {
+                _judgePdComp = FindActorCsComponent(p, "BUS_PreciseDodgeComp");
+                if (_judgePdComp == null) _judgePdComp = FindActorCsComponent(p, "BUS_PreciseDodgeCompImpl");
+                if (_judgePdComp == null)
+                {
+                    _judgePdNextFind = now + 1000;
+                    if (!_judgePdMissingLogged)
+                    {
+                        _judgePdMissingLogged = true;
+                        Log("JUDGE PDCOMP missing");
+                    }
+                    return null;
+                }
+            }
+            _judgePdData = GetMember(_judgePdComp, "PreciseDodgeData");
+            if (_judgePdData == null)
+            {
+                _judgePdComp = null;
+                _judgePdNextFind = now + 1000;
+            }
+            return _judgePdData;
+        }
+
+        private static object GetJudgeArmorData(ABGUCharacter p)
+        {
+            if (_judgeArmorData != null) return _judgeArmorData;
+            int now = Environment.TickCount;
+            if (now < _judgeNextFind) return null;
+            if (_judgeArmorComp == null)
+            {
+                _judgeArmorComp = FindActorCsComponent(p, "BUS_ArmorCompImpl");
+                if (_judgeArmorComp == null)
+                {
+                    _judgeNextFind = now + 1000;
+                    if (!_judgeCompMissingLogged)
+                    {
+                        _judgeCompMissingLogged = true;
+                        Log("JUDGE ARMORCOMP missing");
+                    }
+                    return null;
+                }
+            }
+            _judgeArmorData = GetMember(_judgeArmorComp, "ArmorData");
+            if (_judgeArmorData == null)
+            {
+                _judgeArmorComp = null;
+                _judgeNextFind = now + 1000;
+            }
+            return _judgeArmorData;
+        }
+
+        private static void UpdateJudgeGp(ABGUCharacter p, int now)
+        {
+            if (!_judgeUp && !_judgeDown)
+            {
+                if (_judgePreHRSet)
+                {
+                    object data = GetJudgeArmorData(p);
+                    if (data != null && ReadBoolMember(data, "PreHRCounterattacking", false))
+                    {
+                        SetMember(data, "PreHRCounterattacking", false);
+                        Log("JUDGE clear PreHR (GP toggles off)");
+                    }
+                    _judgePreHRSet = false;
+                }
+                _judgeLastMontage = "";
+                return;
+            }
+            string mont = MontageName(p);
+            if (_judgePreHRSet)
+            {
+                object d0 = GetJudgeArmorData(p);
+                if (d0 != null && !ReadBoolMember(d0, "PreHRCounterattacking", false))
+                    _judgePreHRSet = false;
+            }
+            if (mont == _judgeLastMontage) return;
+            _judgeLastMontage = mont;
+            if (string.IsNullOrEmpty(mont) || mont == "?") return;
+            bool isA = mont.IndexOf("comboa_z_", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isB = mont.IndexOf("combob_z_", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!((_judgeUp && isA) || (_judgeDown && isB))) return;
+            string stance = StanceName(p);
+            bool wantA = _judgeUp && isA && stance == "0";
+            bool wantB = _judgeDown && isB && stance == "2";
+            if (!wantA && !wantB) return;
+            object data2 = GetJudgeArmorData(p);
+            if (data2 == null) return;
+            bool pre = ReadBoolMember(data2, "PreHRCounterattacking", false);
+            if (pre) return;
+            if (SetMember(data2, "PreHRCounterattacking", true))
+            {
+                _judgePreHRSet = true;
+                if (now - _judgeLastPreHRLogMs > 300)
+                {
+                    _judgeLastPreHRLogMs = now;
+                    bool armorEnable = ReadBoolMember(data2, "Armor_Enable", false);
+                    bool s155 = false;
+                    try { s155 = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, (EBGUSimpleState)155); } catch { }
+                    Log("JUDGE " + (wantA ? "up(shiPo)" : "down(tuiCun)") + " arm PreHR mont=" + mont +
+                        " stance=" + stance + " enable=" + (armorEnable ? 1 : 0) + " s155=" + (s155 ? 1 : 0));
                 }
             }
         }
@@ -5196,14 +6538,8 @@ namespace BMWShapeBridge
                     BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.Atk, value);
                     Log("MENU set atk=" + value.ToString("F1", CultureInfo.InvariantCulture));
                 }
-                else if (kind == 3)
-                {
-                    float raw = value * 100f;
-                    if (raw < 0f) raw = 0f;
-                    if (raw > 10000f) raw = 10000f;
-                    BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.DmgDef, raw);
-                    Log("MENU set dmgdef=" + value.ToString("F1", CultureInfo.InvariantCulture) + "% (raw " + raw.ToString("F0", CultureInfo.InvariantCulture) + ")");
-                }
+                // 2026-12-16：F9 的“应用”也给出声音反馈；此前只有 Lua 热键开关有叮声，容易误判没生效。
+                PlaySfx(true);
             }
             catch (Exception e)
             {
@@ -5220,7 +6556,8 @@ namespace BMWShapeBridge
             ABGUCharacter p = FindFocusPlayer();
             if (p == null)
             {
-                TrainerMenu.SetCurrent(float.NaN, float.NaN, float.NaN, float.NaN, _focusLock, _invincible, _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
+                TrainerMenu.SetCurrent(float.NaN, float.NaN, float.NaN, _focusLock, _invincible, _poiseEnabled,
+                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
                 return;
             }
             try
@@ -5228,8 +6565,8 @@ namespace BMWShapeBridge
                 float f = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Pevalue);
                 float fm = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.PevalueMax);
                 float atk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
-                float dmg = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgDef);
-                TrainerMenu.SetCurrent(f, fm, atk, dmg, _focusLock, _invincible, _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
+                TrainerMenu.SetCurrent(f, fm, atk, _focusLock, _invincible, _poiseEnabled,
+                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
             }
             catch { }
         }
@@ -5323,9 +6660,62 @@ namespace BMWShapeBridge
                 if (p != null) return p.GetValue(obj, null);
                 FieldInfo f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 if (f != null) return f.GetValue(obj);
+                Type bt = t.BaseType;
+                while (bt != null)
+                {
+                    p = bt.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic |
+                                             BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (p != null) return p.GetValue(obj, null);
+                    f = bt.GetField(name, BindingFlags.Public | BindingFlags.NonPublic |
+                                          BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (f != null) return f.GetValue(obj);
+                    bt = bt.BaseType;
+                }
             }
             catch { }
             return null;
+        }
+
+        private static bool SetMember(object obj, string name, object value)
+        {
+            if (obj == null) return false;
+            try
+            {
+                Type t = obj.GetType();
+                PropertyInfo p = t.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (p != null && p.CanWrite)
+                {
+                    p.SetValue(obj, value, null);
+                    return true;
+                }
+                FieldInfo f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (f != null)
+                {
+                    f.SetValue(obj, value);
+                    return true;
+                }
+                Type bt = t.BaseType;
+                while (bt != null)
+                {
+                    p = bt.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic |
+                                             BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (p != null && p.CanWrite)
+                    {
+                        p.SetValue(obj, value, null);
+                        return true;
+                    }
+                    f = bt.GetField(name, BindingFlags.Public | BindingFlags.NonPublic |
+                                          BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    if (f != null)
+                    {
+                        f.SetValue(obj, value);
+                        return true;
+                    }
+                    bt = bt.BaseType;
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static FVector RingPoint(int plane, float radius, double angle)

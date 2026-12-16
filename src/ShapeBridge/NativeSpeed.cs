@@ -33,8 +33,9 @@ namespace BMWShapeBridge
         private static bool _ready;
         private static bool _installTried;
         private static bool _installed;
-        private static bool _ok;
+        private static volatile bool _ok;
         private static float _lastSpeed = 1f;
+        private static readonly object _speedLock = new object();
 
         /// <summary>已安装并对非 1x 速度可用。</summary>
         public static bool Ok { get { return _ok; } }
@@ -88,47 +89,53 @@ namespace BMWShapeBridge
 
         public static void SetSpeed(float speed, Action<string> log)
         {
-            if (!_ready || _set == null) return;
-            if (float.IsNaN(speed) || speed <= 0f) return;
-            if (speed < 0.0001f) speed = 0.0001f;
-            if (speed > 20f) speed = 20f;
-
-            if (speed > 0.9999f && speed < 1.0001f)
+            lock (_speedLock)
             {
-                // 默认 1x：不装钩子。用过变速后回到 1x，则让 native 走快路径。
-                if (_installed && Math.Abs(_lastSpeed - speed) > 0.00001f)
-                {
-                    _lastSpeed = speed;
-                    try { _set(speed); }
-                    catch (Exception e) { log("SPEEDHACK set fail " + e.GetType().Name + ": " + e.Message); }
-                }
-                return;
-            }
+                if (!_ready || _set == null) return;
+                if (float.IsNaN(speed) || speed <= 0f) return;
+                if (speed < 0.0001f) speed = 0.0001f;
+                if (speed > 20f) speed = 20f;
 
-            if (!_installed)
-            {
-                if (_installTried) return;
-                _installTried = true;
-                int n = _install();
-                log("SPEEDHACK install patched=" + n);
-                if (n <= 0)
+                if (speed > 0.9999f && speed < 1.0001f)
                 {
-                    log("SPEEDHACK install failed/patched=0; fallback dilation will be used");
+                    // 默认 1x：不装钩子。用过变速后回到 1x，则让 native 走快路径。
+                    if (_installed && Math.Abs(_lastSpeed - speed) > 0.00001f)
+                    {
+                        _lastSpeed = speed;
+                        try { _set(speed); }
+                        catch (Exception e) { log("SPEEDHACK set fail " + e.GetType().Name + ": " + e.Message); }
+                    }
                     return;
                 }
-                _installed = true;
-                _ok = true;
-            }
 
-            if (Math.Abs(speed - _lastSpeed) < 0.00001f) return;
-            _lastSpeed = speed;
-            try { _set(speed); }
-            catch (Exception e) { log("SPEEDHACK set fail " + e.GetType().Name + ": " + e.Message); }
+                if (!_installed)
+                {
+                    if (_installTried) return;
+                    _installTried = true;
+                    int n = _install();
+                    log("SPEEDHACK install patched=" + n);
+                    if (n <= 0)
+                    {
+                        log("SPEEDHACK install failed/patched=0; fallback dilation will be used");
+                        return;
+                    }
+                    _installed = true;
+                    _ok = true;
+                }
+
+                if (Math.Abs(speed - _lastSpeed) < 0.00001f) return;
+                _lastSpeed = speed;
+                try { _set(speed); }
+                catch (Exception e) { log("SPEEDHACK set fail " + e.GetType().Name + ": " + e.Message); }
+            }
         }
 
         public static float GetLastSpeed()
         {
-            return _lastSpeed < 0f ? 1f : _lastSpeed;
+            lock (_speedLock)
+            {
+                return _lastSpeed < 0f ? 1f : _lastSpeed;
+            }
         }
     }
 }

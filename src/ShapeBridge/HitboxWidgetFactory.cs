@@ -28,6 +28,12 @@ namespace BMWHitboxUIPrototype
     {
         private static UWorld _cachedWorld;
         private static UCanvasPanel _cachedCanvas;
+        private static UWorld _frameWorld;
+        private static APlayerController _framePc;
+        private static UCanvasPanel _frameCanvas;
+        private static FGeometry _frameGeo;
+        private static bool _frameActive;
+        private static bool _frameGeoValid;
         private static readonly List<UBorder> _all = new List<UBorder>();
         private static readonly Stack<UBorder> _free = new Stack<UBorder>();
         private static int _created;
@@ -55,7 +61,9 @@ namespace BMWHitboxUIPrototype
         {
             screen = default(FVector2D);
             if (world == null) return false;
-            APlayerController pc = UGameplayStatics.GetPlayerController(world, 0);
+            APlayerController pc = null;
+            if (_frameActive && _frameWorld != null && SameWorld(_frameWorld, world)) pc = _framePc;
+            if (pc == null) pc = UGameplayStatics.GetPlayerController(world, 0);
             if (pc == null) return false;
             return pc.ProjectWorldLocationToScreen(worldPos, out screen, false);
         }
@@ -65,6 +73,15 @@ namespace BMWHitboxUIPrototype
             local = default(FVector2D);
             FVector2D screen;
             if (!TryProject(world, worldPos, out screen)) return false;
+            if (_frameActive && _frameGeoValid && _frameWorld != null && SameWorld(_frameWorld, world))
+            {
+                try
+                {
+                    local = USlateLibrary.AbsoluteToLocal(_frameGeo, screen);
+                    return true;
+                }
+                catch { }
+            }
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return false;
             local = ToCanvas(canvas, screen);
@@ -74,6 +91,8 @@ namespace BMWHitboxUIPrototype
         public static UCanvasPanel GetCanvas(UWorld world)
         {
             if (world == null) return null;
+            if (_frameActive && _frameWorld != null && SameWorld(_frameWorld, world) && _frameCanvas != null)
+                return _frameCanvas;
             if (_cachedCanvas != null && SameWorld(_cachedWorld, world) && _cachedCanvas.IsValidLowLevel())
                 return _cachedCanvas;
 
@@ -112,6 +131,44 @@ namespace BMWHitboxUIPrototype
             _free.Clear();
             _created = 0;
             return canvas;
+        }
+
+        /// <summary>
+        /// 一帧内缓存 PlayerController / 画布 / 画布几何，避免每条 binding 每条线重复查询。
+        /// 只在游戏线程、一次 UpdateBindings 的处理期间有效；不改变世界/画布的合法性判断。
+        /// </summary>
+        public static bool BeginFrame(UWorld world)
+        {
+            _frameActive = false;
+            _frameGeoValid = false;
+            _frameWorld = null;
+            _framePc = null;
+            _frameCanvas = null;
+            if (world == null) return false;
+            APlayerController pc = null;
+            try { pc = UGameplayStatics.GetPlayerController(world, 0); } catch { }
+            UCanvasPanel canvas = GetCanvas(world);
+            if (canvas == null) return false;
+            _frameWorld = world;
+            _framePc = pc;
+            _frameCanvas = canvas;
+            try
+            {
+                _frameGeo = canvas.GetCachedGeometry();
+                _frameGeoValid = true;
+            }
+            catch { }
+            _frameActive = true;
+            return true;
+        }
+
+        public static void EndFrame()
+        {
+            _frameActive = false;
+            _frameGeoValid = false;
+            _frameWorld = null;
+            _framePc = null;
+            _frameCanvas = null;
         }
 
         public static UBorder TryCreateScreenLineColored(UWorld world, float x1, float y1, float x2, float y2, float thickness, FLinearColor color)
