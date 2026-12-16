@@ -89,6 +89,8 @@ namespace BMWShapeBridge
             public int LastSeen;
             public bool Shown;
             public bool ColorSteady;
+            // v1.12.2：GP 自触发时在角色中心画 0.2s 的临时黄框；不受 show_dmg 隐藏开关影响。
+            public bool AlwaysShow;
         }
 
         // v1.9.2：直接轮询攻击者当前的 AttackWarningConfigMap，不再只等 Lua 文件事件。
@@ -155,6 +157,7 @@ namespace BMWShapeBridge
         private static bool _showDamage = true;
         private static volatile bool _pollFast;
         private static bool _showBpod = false;
+        private static bool _modEnabled = false; // Lua control.tsv enabled=1：检测总开关状态（F9 判定框按钮用）
         private static int _bpodSkipLogged;
         private static string _lastCalib = "";
         private static double _animMs;
@@ -356,9 +359,29 @@ namespace BMWShapeBridge
         private static bool _poiseFailLogged;
         private static int _lastPoiseApply;
         private static int _lastPoiseLog;
-        // ---- v1.11.0：四箭头判定修改（上=识破 下=退寸 左=翻滚闪身 右=定身瞬击）----
+        // ---- v1.12.4/v1.12.5：↓ 法术无冷却 = 每帧清零技能剩余CD（CancelSkillCD(33) 已废弃）----
+        private static bool _spellNoCdEnabled;
+        private static bool _spellNoCdChecked;
+        private static bool _spellNoCdOwned;
+        private static bool _spellNoCdLogged;
+        private static bool _spellNoCdRestore;
+        private static bool _spellNoCdFailLogged;
+        private static int _lastSpellNoCdApply;
+        private static int _lastSpellNoCdLog;
+        // v1.12.4：v1.12.0 的 CancelSkillCD(33) 只是 GSSkillCastChecker 的放行状态，
+        // 实机（05:46）用户反馈法术仍进冷却。改为直接查询/清零技能CD表剩余时间：
+        // BUC_SkillInstsData.SkillCanCastCooldownRemainingTime[SkillID] -> 0，并重置
+        // BeginCalcSkillPreCDTime。组件是 BUS_SkillInstsCompSvr（后备 BUS_SkillInstsComp）。
+        private static object _spellCdComp;
+        private static object _spellCdData;
+        private static int _spellCdNextFind;
+        private static long _spellCdPlayerAddr;
+        private static bool _spellCdMissingLogged;
+        private static bool _spellCdFailLogged;
+        private static int _spellCdLastLogMs;
+        private static long _spellCdTotalZeroed;
+        // ---- v1.12.0：箭头判定（↑=识破+退寸 左=翻滚闪身 右=定身瞬击）----
         private static bool _judgeUp;
-        private static bool _judgeDown;
         private static bool _judgeLeft;
         private static bool _judgeRight;
         private static string _judgeLastMontage = "";
@@ -385,6 +408,39 @@ namespace BMWShapeBridge
         private static int _judgeLastHookLogMs;
         private static bool _judgeRollHookSeen;
         private static bool _judgeMapHookSeen;
+        // v1.12.1：识破/退寸不再加 287/288（v1.12.0 实机只出了个音效，没有红光/无伤/buff）。
+        // 新方案：重棍起手后 0.1s（游戏时间），让游戏自己的伤害效果命中玩家一次，
+        // 走原生“化解攻击”（识破/退寸）判定。仅用 0.2s 的逻辑窗口，无持续危险实体。
+        private const float GP_SELF_HIT_DELAY_MS = 100f;
+        private const float GP_SELF_HIT_WINDOW_MS = 200f;
+        private static bool _gpHitPending;
+        private static float _gpHitPendingElapsedMs;
+        private static string _gpHitPendingKind = "";
+        private static string _gpHitPendingMont = "";
+        private static bool _gpHitWindowActive;
+        private static float _gpHitWindowElapsedMs;
+        private static int _gpHitLastRealMs;
+        private static int _gpHitEffectId;
+        private static bool _gpHitEffectSearched;
+        private static ABGUCharacter _gpHitCaster;
+        private static int _gpHitCasterNextScan;
+        private static bool _gpHitFailLogged;
+        private static int _gpHitCount;
+        private static int _gpHitBoxId;
+        private static float _gpHpHpBefore = -1f; // v1.12.3: HP before the self-hit, for damage/识破 diagnostics
+        private static int _gpHpWatchUntil;
+        private static float _gpHpLastSeen = -1f;
+        private static readonly int[] GpHitEffectCandidates = new int[]
+        {
+            // 亢金龙（当前 Boss）普通招式的 SkillDamage EffectID（来自 bridge.log 的 FILTER effects= 记录）
+            34015000, 34015001, 34015002, 34010803, 34011001, 34010401, 34010801, 34010402,
+            // 其它 Boss 的常见普通攻击 SkillDamage，作为候选；运行时用 GetSkillDamageExpandDesc 的
+            // CanTriggerFightBackCounter 过滤，只选游戏标记为“可触发化解攻击”的效果。
+            20280704, 20280203, 20280702, 20280204, 20280205, 20281006, 20284001, 20280902,
+            20280206, 20281802, 20281701, 20281601, 20280201, 20281801, 20281501, 20281702,
+            20280202, 20280903, 20280905, 20281003, 20281005, 30255501, 30251201, 30250301,
+            30250201, 30250402, 30251202, 30250101, 30250202, 30250203, 30250401, 30251101
+        };
         private struct JudgeSave
         {
             public bool Active;
@@ -521,6 +577,11 @@ namespace BMWShapeBridge
                     {
                         BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.ImmueStiff, true);
                         _poiseImmueOwned = false;
+                    }
+                    if (_spellNoCdOwned)
+                    {
+                        BGUFunctionLibraryCS.BGUSetUnitSimpleState(p, EBGUSimpleState.CancelSkillCD, true);
+                        _spellNoCdOwned = false;
                     }
                     if (_judgePreHRSet && _judgeArmorData != null &&
                         ReadBoolMember(_judgeArmorData, "PreHRCounterattacking", false))
@@ -1144,7 +1205,8 @@ namespace BMWShapeBridge
                 UpdateFocusLock();
                 UpdateInvincibleLock();
                 UpdatePoiseLock();
-                if (_judgeUp || _judgeDown || _judgeLeft || _judgeRight || _judgePreHRSet)
+                UpdateSpellNoCdLock();
+                if (_judgeUp || _judgeLeft || _judgeRight || _gpHitPending || _gpHitWindowActive || _gpHpWatchUntil != 0)
                     UpdateJudgeMods();
                 ApplyMenuCommand();
                 ApplyFocusPresetIfPending();
@@ -1835,10 +1897,11 @@ namespace BMWShapeBridge
                 bool focusLock = _focusLock;
                 bool invincible = _invincible;
                 bool poise = _poiseEnabled;
+                bool spellNoCd = _spellNoCdEnabled;
                 bool judgeUp = _judgeUp;
-                bool judgeDown = _judgeDown;
                 bool judgeLeft = _judgeLeft;
                 bool judgeRight = _judgeRight;
+                bool modEnabled = _modEnabled;
                 float parsedGlobal = -1f;
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -1850,6 +1913,10 @@ namespace BMWShapeBridge
                         if (float.IsNaN(v) || v < 0f) v = 0f;
                         if (v > 20f) v = 20f;
                         _animScale = v;
+                    }
+                    else if (s.StartsWith("enabled=", StringComparison.Ordinal))
+                    {
+                        modEnabled = s.EndsWith("1", StringComparison.Ordinal);
                     }
                     else if (s.StartsWith("show_warn=", StringComparison.Ordinal))
                     {
@@ -1869,8 +1936,8 @@ namespace BMWShapeBridge
                     else if (s.StartsWith("focus_lock=", StringComparison.Ordinal)) focusLock = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("invincible=", StringComparison.Ordinal)) invincible = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("poise=", StringComparison.Ordinal)) poise = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("spell_nocd=", StringComparison.Ordinal)) spellNoCd = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("judge_up=", StringComparison.Ordinal)) judgeUp = s.EndsWith("1", StringComparison.Ordinal);
-                    else if (s.StartsWith("judge_down=", StringComparison.Ordinal)) judgeDown = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("judge_left=", StringComparison.Ordinal)) judgeLeft = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("judge_right=", StringComparison.Ordinal)) judgeRight = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("global=", StringComparison.Ordinal))
@@ -1911,6 +1978,7 @@ namespace BMWShapeBridge
                         if (int.TryParse(s.Substring(16), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) focusApplySeq = v;
                     }
                 }
+                _modEnabled = modEnabled;
                 _pollFast = _showWarn || _showDamage || _showBpod;
                 SetFastPollTimer(_pollFast);
                 if (focusLock != _focusLock)
@@ -1974,17 +2042,32 @@ namespace BMWShapeBridge
                         Log("POISE OFF");
                     }
                 }
+                if (spellNoCd != _spellNoCdEnabled)
+                {
+                    _spellNoCdEnabled = spellNoCd;
+                    _spellNoCdFailLogged = false;
+                    if (_spellNoCdEnabled)
+                    {
+                        _spellNoCdChecked = false;
+                        _spellNoCdLogged = false;
+                        _spellNoCdRestore = false;
+                        Log("SPELLNOCD ON");
+                    }
+                    else
+                    {
+                        _spellNoCdRestore = _spellNoCdOwned;
+                        Log("SPELLNOCD OFF");
+                    }
+                }
                 if (judgeUp != _judgeUp)
                 {
                     _judgeUp = judgeUp;
                     _judgeLastMontage = "";
-                    Log("JUDGE up(shiPo) " + (judgeUp ? "ON" : "OFF"));
-                }
-                if (judgeDown != _judgeDown)
-                {
-                    _judgeDown = judgeDown;
-                    _judgeLastMontage = "";
-                    Log("JUDGE down(tuiCun) " + (judgeDown ? "ON" : "OFF"));
+                    _gpHitPending = false;
+                    _gpHitWindowActive = false;
+                    _gpHpWatchUntil = 0;
+                    _gpHitFailLogged = false;
+                    Log("JUDGE up(shiPo+tuiCun) " + (judgeUp ? "ON" : "OFF"));
                 }
                 if (judgeLeft != _judgeLeft)
                 {
@@ -2449,7 +2532,7 @@ namespace BMWShapeBridge
                 Binding b = Bindings[i];
                 if (b == null) { Bindings.RemoveAt(i); _bindingCount = Bindings.Count; continue; }
                 if (b.Warning && !_showWarn) { SetVisible(b, false); continue; }
-                if (!b.Warning && !_showDamage) { SetVisible(b, false); continue; }
+                if (!b.Warning && !b.AlwaysShow && !_showDamage) { SetVisible(b, false); continue; }
 
                 if (!b.NeverExpire && b.ExpireMs > 0 && _animMs > b.ExpireMs)
                 {
@@ -3719,10 +3802,10 @@ namespace BMWShapeBridge
         private static void AddLinePair(string key, FVector pa, FVector pb, UWorld world, bool warning, int dur, float thick,
                                          USkeletalMeshComponent mesh, FName socket, FVector offA, FVector offB,
                                          USceneComponent comp, bool useComp, bool never, int tailMs = 150,
-                                         int growMs = 0, int fadeMs = 0)
+                                         int growMs = 0, int fadeMs = 0, bool alwaysShow = false)
         {
             if (world == null) return;
-            if (warning && !_showWarn)
+            if (!alwaysShow && warning && !_showWarn)
             {
                 if (_monitorEnabled && _warnSkipShowCount < 20)
                 {
@@ -3731,7 +3814,7 @@ namespace BMWShapeBridge
                 }
                 return;
             }
-            if (!warning && !_showDamage) return;
+            if (!alwaysShow && !warning && !_showDamage) return;
             if (Bindings.Count >= MAX_BINDINGS)
             {
                 if (warning)
@@ -3819,6 +3902,7 @@ namespace BMWShapeBridge
             b.Glow4Slot = null;
             b.Shown = false;
             b.ColorSteady = false;
+            b.AlwaysShow = alwaysShow;
             b.Key = key;
             b.Warning = warning;
             b.Thickness = thick;
@@ -6073,11 +6157,145 @@ namespace BMWShapeBridge
         }
 
         /// <summary>
-        /// v1.11.0：四箭头判定修改。
-        /// 上=识破（劈棍架势的重棍）、下=退寸（戳棍架势的重棍）、左=翻滚必闪身、
-        /// 右=定身法必出瞬击（技能映射 10518）。
-        /// GP 用原地 PreHR 窗口；翻滚/定身用事件钩子只在该输入事件内临时打开
-        /// PreciseDodgeData 窗口，避免左右两个开关互相串扰。
+        /// v1.12.4：法术无冷却不再只加 CancelSkillCD(33)（05:46 实测法术仍冷却），
+        /// 改为直接把 BUS_SkillInstsCompSvr.SkillInstsData.SkillCanCastCooldownRemainingTime
+        /// 里的剩余冷却时间写成 0（每个游戏帧清零新产生的条目），并把
+        /// BeginCalcSkillPreCDTime 重置为 -1 清除预冷却窗口。
+        /// IL：TickForSkillCD 对字典中每个 >0 的值减去 DeltaTime；GetSkillCooldownTime 从
+        /// 同一个字典取 RemainingCooldownTime，并用 BeginCalcSkillPreCDTime 计算 PreCD。
+        /// </summary>
+        private static void UpdateSpellNoCdLock()
+        {
+            if (!_spellNoCdEnabled && !_spellNoCdRestore) return;
+            int now = Environment.TickCount;
+            if (now == _lastSpellNoCdApply) return; // 每毫秒最多处理一次（实际=每游戏帧）
+            _lastSpellNoCdApply = now;
+            ABGUCharacter p = FindFocusPlayer();
+            if (p == null) return;
+            try
+            {
+                if (_spellNoCdEnabled)
+                {
+                    long addr = 0;
+                    try { addr = p.GetAddress().ToInt64(); } catch { }
+                    if (addr != 0 && addr != _spellCdPlayerAddr)
+                    {
+                        _spellCdComp = null; _spellCdData = null; _spellCdNextFind = 0;
+                        _spellCdMissingLogged = false; _spellCdPlayerAddr = addr;
+                    }
+                    if (_spellCdData == null)
+                    {
+                        if (now < _spellCdNextFind) return;
+                        _spellCdNextFind = now + 1000;
+                        object comp = null; string compName = null;
+                        string[] names = new string[] { "BUS_SkillInstsCompSvr", "BUS_SkillInstsComp" };
+                        for (int i = 0; i < names.Length; i++)
+                        {
+                            comp = FindActorCsComponent(p, names[i]);
+                            if (comp != null) { compName = names[i]; break; }
+                        }
+                        if (comp == null)
+                        {
+                            if (!_spellCdMissingLogged)
+                            {
+                                _spellCdMissingLogged = true;
+                                Log("SPELLNOCD skill comp missing: tried BUS_SkillInstsCompSvr/BUS_SkillInstsComp on player");
+                            }
+                            return;
+                        }
+                        object data = GetMember(comp, "SkillInstsData");
+                        if (data == null)
+                        {
+                            if (!_spellCdMissingLogged)
+                            {
+                                _spellCdMissingLogged = true;
+                                Log("SPELLNOCD " + compName + " SkillInstsData null");
+                            }
+                            return;
+                        }
+                        _spellCdComp = comp; _spellCdData = data;
+                        Log("SPELLNOCD hooked " + compName + " SkillInstsData=" + data.GetType().Name);
+                    }
+
+                    object dictObj = GetMember(_spellCdData, "SkillCanCastCooldownRemainingTime");
+                    IDictionary dict = dictObj as IDictionary;
+                    if (dict == null)
+                    {
+                        if (!_spellCdFailLogged)
+                        {
+                            _spellCdFailLogged = true;
+                            Log("SPELLNOCD cooldown dict null/unexpected type=" + (dictObj == null ? "null" : dictObj.GetType().FullName));
+                        }
+                        return;
+                    }
+                    List<int> keys = new List<int>();
+                    foreach (object k in dict.Keys) keys.Add(Convert.ToInt32(k, CultureInfo.InvariantCulture));
+                    int zeroed = 0;
+                    float maxBefore = 0f;
+                    for (int i = 0; i < keys.Count; i++)
+                    {
+                        int k = keys[i];
+                        object v = dict[k];
+                        if (v == null) continue;
+                        float remain = Convert.ToSingle(v, CultureInfo.InvariantCulture);
+                        if (remain > 0f)
+                        {
+                            if (remain > maxBefore) maxBefore = remain;
+                            dict[k] = 0f;
+                            zeroed++;
+                        }
+                    }
+                    bool preReset = false;
+                    float pre = -1f;
+                    try
+                    {
+                        object pv = GetMember(_spellCdData, "BeginCalcSkillPreCDTime");
+                        if (pv != null) pre = Convert.ToSingle(pv, CultureInfo.InvariantCulture);
+                    }
+                    catch { }
+                    if (pre > 0f)
+                    {
+                        if (SetMember(_spellCdData, "BeginCalcSkillPreCDTime", -1f)) preReset = true;
+                    }
+                    if (zeroed > 0 || preReset)
+                    {
+                        _spellCdTotalZeroed += zeroed;
+                        if (now - _spellCdLastLogMs >= 100)
+                        {
+                            _spellCdLastLogMs = now;
+                            Log("SPELLNOCD zeroed remaining cooldown entries=" + zeroed +
+                                " maxBefore=" + maxBefore.ToString("0.###", CultureInfo.InvariantCulture) + "s" +
+                                " preCDReset=" + (preReset ? 1 : 0) + " dictKeys=" + keys.Count +
+                                " totalZeroed=" + _spellCdTotalZeroed);
+                        }
+                    }
+                    _spellNoCdFailLogged = false;
+                }
+                else if (_spellNoCdRestore)
+                {
+                    _spellNoCdRestore = false;
+                    _spellCdComp = null; _spellCdData = null; _spellCdNextFind = 0;
+                    Log("SPELLNOCD off done; stopped zeroing; cooldown values will tick normally again");
+                }
+            }
+            catch (Exception e)
+            {
+                _spellCdComp = null; _spellCdData = null; _spellCdNextFind = 0;
+                if (!_spellCdFailLogged)
+                {
+                    _spellCdFailLogged = true;
+                    Log("SPELLNOCD fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// v1.12.0：箭头判定修改。
+        /// ↑=识破（劈棍破棍式）+退寸（戳棍）共用一键，↓=法术无冷却，
+        /// ←=翻滚必闪身，→=定身法必出瞬击（技能映射 10518）。
+        /// 识破/退寸（v1.12.1）：重棍起手 0.1s（游戏时间）后触发游戏自身的伤害效果命中玩家一次，
+        /// 交给游戏“化解攻击”规则处理；0.2s 仅为逻辑窗口记录，无持续危险实体。
+        /// 翻滚/定身仍用事件钩子只在单次输入事件内临时打开 PreciseDodgeData 窗口。
         /// </summary>
         private static void UpdateJudgeMods()
         {
@@ -6096,6 +6314,7 @@ namespace BMWShapeBridge
                 int now = Environment.TickCount;
                 EnsureJudgeHooks(p, now);
                 UpdateJudgeGp(p, now);
+                UpdateGpHitTimer(p, now);
             }
             catch (Exception e)
             {
@@ -6119,6 +6338,12 @@ namespace BMWShapeBridge
             _judgePdMissingLogged = false;
             _judgeLastMontage = "";
             _judgePreHRSet = false;
+            _gpHitPending = false;
+            _gpHitWindowActive = false;
+            _gpHpWatchUntil = 0;
+            _gpHitCaster = null;
+            _gpHitCasterNextScan = 0;
+            _gpHitFailLogged = false;
             _judgeHooksInstalled = false;
             _judgeRollEvent = null;
             _judgeMapEvent = null;
@@ -6452,55 +6677,445 @@ namespace BMWShapeBridge
 
         private static void UpdateJudgeGp(ABGUCharacter p, int now)
         {
-            if (!_judgeUp && !_judgeDown)
+            if (!_judgeUp)
             {
-                if (_judgePreHRSet)
-                {
-                    object data = GetJudgeArmorData(p);
-                    if (data != null && ReadBoolMember(data, "PreHRCounterattacking", false))
-                    {
-                        SetMember(data, "PreHRCounterattacking", false);
-                        Log("JUDGE clear PreHR (GP toggles off)");
-                    }
-                    _judgePreHRSet = false;
-                }
                 _judgeLastMontage = "";
                 return;
             }
             string mont = MontageName(p);
-            if (_judgePreHRSet)
-            {
-                object d0 = GetJudgeArmorData(p);
-                if (d0 != null && !ReadBoolMember(d0, "PreHRCounterattacking", false))
-                    _judgePreHRSet = false;
-            }
             if (mont == _judgeLastMontage) return;
             _judgeLastMontage = mont;
             if (string.IsNullOrEmpty(mont) || mont == "?") return;
-            bool isA = mont.IndexOf("comboa_z_", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool isB = mont.IndexOf("combob_z_", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!((_judgeUp && isA) || (_judgeDown && isB))) return;
-            string stance = StanceName(p);
-            bool wantA = _judgeUp && isA && stance == "0";
-            bool wantB = _judgeDown && isB && stance == "2";
-            if (!wantA && !wantB) return;
-            object data2 = GetJudgeArmorData(p);
-            if (data2 == null) return;
-            bool pre = ReadBoolMember(data2, "PreHRCounterattacking", false);
-            if (pre) return;
-            if (SetMember(data2, "PreHRCounterattacking", true))
+            string low = mont.ToLowerInvariant();
+            // ShortName 是 "AM_x.AM_x" 形式；只认第一段切手技的基名，不认 _start/_loop/_end 等阶段。
+            // 避免一次退寸在 start/loop/main 各触发一次（v1.12.0 的日志里曾出现多次音效）。
+            int dot = low.IndexOf('.');
+            if (dot > 0) low = low.Substring(0, dot);
+            low = low.Trim('\'', ' ');
+            bool isShiPo = low == "am_wukong_comboa_z_01" || low == "am_wukong_comboa_z_01_weak";
+            bool isTuiCun = low == "am_wukong_combob_z_01" || low == "am_wukong_qiang_combob_z_01";
+            if (!isShiPo && !isTuiCun) return;
+            if (_gpHitPending) return;
+            _gpHitPending = true;
+            _gpHitPendingElapsedMs = 0f;
+            _gpHitPendingKind = isShiPo ? "shiPo" : "tuiCun";
+            _gpHitPendingMont = mont;
+            _gpHitLastRealMs = now;
+            Log("JUDGE gp(" + _gpHitPendingKind + ") arm self-hit delay=0.100s game-time window=0.200s mont=" + mont +
+                " stance=" + StanceName(p));
+        }
+
+        /// <summary>
+        /// 累计游戏时间（按全局倍速折算）到 0.1s 时触发一次原生伤害效果；0.2s 后逻辑窗口关闭。
+        /// v1.12.3：0.2s 到点主动 ClearKey 回收 12 条临时黄框（不依赖 UpdateBindings 的过期分支）；
+        /// 黄框是纯视觉，从不是世界碰撞体/弹射物。
+        /// </summary>
+        private static void UpdateGpHitTimer(ABGUCharacter p, int now)
+        {
+            if (!_gpHitPending && !_gpHitWindowActive && _gpHpWatchUntil == 0) return;
+            int dt = now - _gpHitLastRealMs;
+            _gpHitLastRealMs = now;
+            if (dt < 0) dt = 0;
+            if (dt > 250) dt = 250; // 暂停/长卡顿不累计巨量延迟
+            float speed = _globalSpeed;
+            if (speed <= 0.01f) speed = 1f;
+            if (speed > 20f) speed = 20f;
+            float gdt = dt * speed;
+            if (_gpHitPending)
             {
-                _judgePreHRSet = true;
-                if (now - _judgeLastPreHRLogMs > 300)
+                _gpHitPendingElapsedMs += gdt;
+                if (_gpHitPendingElapsedMs >= GP_SELF_HIT_DELAY_MS)
                 {
-                    _judgeLastPreHRLogMs = now;
-                    bool armorEnable = ReadBoolMember(data2, "Armor_Enable", false);
-                    bool s155 = false;
-                    try { s155 = BGUFunctionLibraryCS.BGUHasUnitSimpleState(p, (EBGUSimpleState)155); } catch { }
-                    Log("JUDGE " + (wantA ? "up(shiPo)" : "down(tuiCun)") + " arm PreHR mont=" + mont +
-                        " stance=" + stance + " enable=" + (armorEnable ? 1 : 0) + " s155=" + (s155 ? 1 : 0));
+                    _gpHitPending = false;
+                    _gpHitWindowActive = true;
+                    _gpHitWindowElapsedMs = 0f;
+                    FireGpHit(p, now);
                 }
             }
+            if (_gpHitWindowActive)
+            {
+                _gpHitWindowElapsedMs += gdt;
+                if (_gpHitWindowElapsedMs >= GP_SELF_HIT_WINDOW_MS)
+                {
+                    _gpHitWindowActive = false;
+                    int id = _gpHitBoxId;
+                    for (int i = 0; i < 12; i++) ClearKey("gp:selfhit#" + id + ":" + i);
+                    Log("JUDGE gp(" + _gpHitPendingKind + ") self-hit window end; cleared 12 yellow box lines id=" + id +
+                        " bindings=" + Bindings.Count + " (0.200s game-time bookkeeping; no lingering visual/entity)");
+                }
+            }
+            if (_gpHpWatchUntil != 0) CheckGpHpHit(p, now);
+        }
+
+        private static void FireGpHit(ABGUCharacter p, int now)
+        {
+            string kind = _gpHitPendingKind;
+            string mont = _gpHitPendingMont;
+            try
+            {
+                int eid = SelectGpHitEffect(p);
+                if (eid <= 0)
+                {
+                    Log("JUDGE gp(" + kind + ") self-hit ABORT: no valid SkillDamage effect (nothing sent, no damage risk)");
+                    return;
+                }
+                string casterName = "?";
+                try { casterName = p.GetName(); } catch { }
+                _gpHitCount++;
+                _gpHitBoxId = _gpHitCount;
+                bool had288 = false;
+                try { had288 = BGUFunctionLibraryCS.BGUHasBuffByID(p, 288); } catch { }
+                float hpBefore = ReadGpHpValue(p);
+                _gpHpHpBefore = hpBefore;
+                _gpHpLastSeen = hpBefore;
+                _gpHpWatchUntil = now + 1500;
+                Log("JUDGE gp(" + kind + ") self-hit FIRE #" + _gpHitCount + " effect=" + eid +
+                    " caster=SELF(" + casterName + ") target=SELF(玩家) mont=" + mont +
+                    " had288=" + (had288 ? 1 : 0) + " hpBefore=" + FmtHp(hpBefore) +
+                    " -> direct Evt_TriggerNormalDamageEffect on local player (same event BUEffectNormalDamage sends), 1-point-damage-style semantic test; draw yellow box at player CENTER");
+                try { DrawGpSelfHitBox(p); } catch (Exception ex) { Log("JUDGE gp box fail " + ex.GetType().Name + ": " + ex.Message); }
+                // v1.12.4：TriggerEffectToTarget(p,20280704,p) 实测 HP 仍完全不变（空炮），
+                // 说明该 SkillEffectID 没被技能效果派发到正常伤害。直接触发
+                // BUEffectNormalDamage 命中时最终发出的同一事件 Evt_TriggerNormalDamageEffect：
+                // 目标=本地玩家自己，Attacker=玩家自己，DmgReason=Skill(2)，DmgReasonEffectID=20280704。
+                bool eventFired = TryFireDirectNormalDamageEvent(p, eid);
+                float hpAfter = ReadGpHpValue(p);
+                bool has288 = false;
+                try { has288 = BGUFunctionLibraryCS.BGUHasBuffByID(p, 288); } catch { }
+                Log("JUDGE gp(" + kind + ") self-hit sent caster=SELF target=SELF; immediate has288=" + (has288 ? 1 : 0) +
+                    " hpBefore=" + FmtHp(hpBefore) + " hpAfter=" + FmtHp(hpAfter) +
+                    " delta=" + ((hpBefore >= 0f && hpAfter >= 0f) ? (hpBefore - hpAfter).ToString("0.###", CultureInfo.InvariantCulture) : "?") +
+                    " directEventFired=" + (eventFired ? 1 : 0));
+                CheckGpHpHit(p, now);
+                _gpHitFailLogged = false;
+            }
+            catch (Exception e)
+            {
+                if (!_gpHitFailLogged)
+                {
+                    _gpHitFailLogged = true;
+                    Log("JUDGE gp(" + kind + ") self-hit fail " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// v1.12.4：跳过 TriggerEffectToTarget 的 SkillEffect 路由，直接对玩家的事件集合调用
+        /// Evt_TriggerNormalDamageEffect(Attacker=玩家, cfg{DmgReason=Skill, DmgReasonEffectID}, req, snapshot)，
+        /// 这正是 BUEffectNormalDamage.ApplyBySkill_Implement 在普通伤害命中时发出的事件。
+        /// 它进入 BUS_BeAttackedComp.OnHandleNormalDamageEffect，从而经过完整的原生受击/化解流程。
+        /// 用反射拿事件集合与委托，避免 AOT 对新增泛型/委托类型 JIT 的风险。
+        /// </summary>
+        private static bool TryFireDirectNormalDamageEvent(ABGUCharacter p, int eid)
+        {
+            try
+            {
+                FSkillDamageConfig cfg = new FSkillDamageConfig();
+                cfg.DmgReason = EDamageReason.Skill;
+                cfg.DmgReasonEffectID = eid;
+                cfg.DmgReasonEffectIdx = 0;
+                cfg.BuffOwner = null;
+                cfg.DamageCalcType = (EDamageCalcType)0;
+                cfg.DamageImmueLevel = 0;
+                cfg.HPMaxINV10000Damage_Abs = 0f;
+                cfg.CameraShakeDA = "";
+
+                FEffectInstReq req = new FEffectInstReq(p);
+                try { req.HitLocation = p.GetActorLocation(); } catch { }
+                try { req.HitPointNormalDir = p.GetActorRotation(); } catch { }
+                try { req.Attacker = p; } catch { }
+                FBattleAttrSnapShot snap = new FBattleAttrSnapShot(p, false);
+
+                // 优先：直接找事件集合上的 Evt_TriggerNormalDamageEffect 多播委托。
+                // v1.12.4 实机（06:03）日志：玩家的事件集合里该 delegate=null（没有从静态 Get 拿到订阅者），
+                // 因此必须允许回退到直接调用唯一的订阅者 BUS_BeAttackedComp.OnHandleNormalDamageEffect。
+                object ec = null;
+                try
+                {
+                    Type ecType = FindLoadedType("b1.BUS_EventCollectionCS");
+                    if (ecType != null)
+                    {
+                        MethodInfo get = null;
+                        foreach (MethodInfo m in ecType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                        {
+                            if (m.Name != "Get") continue;
+                            ParameterInfo[] ps = m.GetParameters();
+                            if (ps.Length == 1 && ps[0].ParameterType == typeof(AActor)) { get = m; break; }
+                        }
+                        if (get != null) ec = get.Invoke(null, new object[] { p });
+                    }
+                }
+                catch { ec = null; }
+                Delegate del = null;
+                int listenerCount = 0;
+                if (ec != null)
+                {
+                    try { del = GetMember(ec, "Evt_TriggerNormalDamageEffect") as Delegate; } catch { del = null; }
+                    if (del != null) { try { listenerCount = del.GetInvocationList().Length; } catch { } }
+                }
+                if (del == null)
+                {
+                    Log("JUDGE gp direct event: Evt_TriggerNormalDamageEffect delegate null on static Get(actor) collection -> fallback direct invoke BUS_BeAttackedComp.OnHandleNormalDamageEffect");
+                    return TryInvokeBeAttackedCompDirect(p, cfg, req, snap, eid);
+                }
+                object[] args = new object[] { p, cfg, req, snap };
+                MethodInfo invoke = del.GetType().GetMethod("Invoke");
+                if (invoke == null) { Log("JUDGE gp direct event: delegate Invoke not found"); return false; }
+                Log("JUDGE gp direct event -> Evt_TriggerNormalDamageEffect listeners=" + listenerCount +
+                    " eid=" + eid + " DmgReason=Skill(2) Attacker=SELF Target=SELF");
+                invoke.Invoke(del, args);
+                Log("JUDGE gp direct event returned normally");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                Log("JUDGE gp direct event fail " + inner.GetType().Name + ": " + inner.Message);
+                return false;
+            }
+        }
+
+        private static bool TryInvokeBeAttackedCompDirect(ABGUCharacter p, FSkillDamageConfig cfg, FEffectInstReq req,
+                                                          FBattleAttrSnapShot snap, int eid)
+        {
+            try
+            {
+                object be = FindActorCsComponent(p, "BUS_BeAttackedComp");
+                if (be == null) { Log("JUDGE gp direct invoke: BUS_BeAttackedComp not found on player"); return false; }
+                MethodInfo mi = null;
+                foreach (MethodInfo m in be.GetType().GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    if (m.Name != "OnHandleNormalDamageEffect") continue;
+                    ParameterInfo[] ps = m.GetParameters();
+                    if (ps.Length == 4 && ps[0].ParameterType == typeof(AActor)) { mi = m; break; }
+                }
+                if (mi == null) { Log("JUDGE gp direct invoke: OnHandleNormalDamageEffect(4 args) not found"); return false; }
+                int subs = 0;
+                if (mi != null) { subs = 1; } // 唯一订阅者就是该组件自身（ScanIL refs 确认）
+                Log("JUDGE gp direct invoke -> BUS_BeAttackedComp.OnHandleNormalDamageEffect target=" + SafeShortActorName(p) +
+                    " eid=" + eid + " DmgReason=Skill(2) Attacker=SELF Target=SELF subscribers=" + subs);
+                object[] args = new object[] { p, cfg, req, snap };
+                mi.Invoke(be, args);
+                Log("JUDGE gp direct invoke returned normally");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                Log("JUDGE gp direct invoke fail " + inner.GetType().Name + ": " + inner.Message);
+                return false;
+            }
+        }
+
+        private static string SafeShortActorName(AActor a)
+        {
+            try { return a == null ? "null" : a.GetName(); } catch { return "?"; }
+        }
+
+        private static float ReadGpHpValue(ABGUCharacter p)
+        {
+            try { return BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Hp); }
+            catch { return -1f; }
+        }
+
+        private static string FmtHp(float v)
+        {
+            return v < 0f ? "?" : v.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 读玩家 HP 判断这次自发伤害有没有落下：HP 不变=要么被识破/退寸化解，要么效果未落地；
+        /// HP 下降=命中了但没有被化解。v1.12.5：绝不回血/限幅，就让伤害落地（用户明确要求）。
+        /// </summary>
+        private static void CheckGpHpHit(ABGUCharacter p, int now)
+        {
+            if (_gpHpWatchUntil == 0) return;
+            float hp = ReadGpHpValue(p);
+            if (hp < 0f || _gpHpHpBefore < 0f)
+            {
+                if (now >= _gpHpWatchUntil)
+                {
+                    Log("JUDGE gp self-hit HP unreadable; cannot tell damage from success (hp=" + FmtHp(hp) + ")");
+                    _gpHpWatchUntil = 0;
+                }
+                return;
+            }
+            float delta = _gpHpHpBefore - hp;
+            if (delta > 0.01f)
+            {
+                Log("JUDGE gp self-hit HP DROPPED delta=" + delta.ToString("0.###", CultureInfo.InvariantCulture) +
+                    " hp=" + FmtHp(_gpHpHpBefore) + "->" + FmtHp(hp) +
+                    " (NO restore/no clamp: let the damage stand) => hit landed but was NOT neutralized (no 识破/退寸 success)");
+                _gpHpWatchUntil = 0;
+                _gpHpLastSeen = hp;
+                return;
+            }
+            if (now >= _gpHpWatchUntil)
+            {
+                Log("JUDGE gp self-hit HP unchanged after 1500ms hp=" + FmtHp(hp) +
+                    " => either 识破/退寸 neutralized the hit, or the effect did not reach damage (check other logs/visual)");
+                _gpHpWatchUntil = 0;
+            }
+        }
+
+        /// <summary>
+        /// 在游戏自己的 SkillDamage 表里挑一个有效的普通伤害效果。
+        /// v1.12.1 实机：所有候选的 CanTriggerFightBackCounter 都是 0（包括虎先锋等普通攻击），
+        /// 说明这个 flag 不是“可否识破”的判据；v1.12.2 改为选第一个 GetSkillDamageExpandDesc 非空的
+        /// SkillDamage 效果，真正让“化解攻击”由受击流程判定。flag 仍记录到日志供分析。
+        /// </summary>
+        private static int SelectGpHitEffect(ABGUCharacter p)
+        {
+            if (_gpHitEffectSearched) return _gpHitEffectId;
+            _gpHitEffectSearched = true;
+            try
+            {
+                Type db = BGUFunctionLibraryCS_BgwType();
+                if (db == null) return 0;
+                MethodInfo mi = null;
+                foreach (MethodInfo m in db.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    if (m.Name != "GetSkillDamageExpandDesc") continue;
+                    ParameterInfo[] ps = m.GetParameters();
+                    if (ps.Length == 3 && ps[0].ParameterType == typeof(int))
+                    {
+                        mi = m; break;
+                    }
+                }
+                if (mi == null)
+                {
+                    // 后备：无目标版本的原始表（标志本身是静态数据）
+                    foreach (MethodInfo m in db.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                    {
+                        if (m.Name != "GetOriginalSkillDamageExpandDesc") continue;
+                        ParameterInfo[] ps = m.GetParameters();
+                        if (ps.Length == 1 && ps[0].ParameterType == typeof(int)) { mi = m; break; }
+                    }
+                    if (mi != null) Log("JUDGE gp effect probe: using GetOriginalSkillDamageExpandDesc");
+                }
+                if (mi == null) { Log("JUDGE gp effect probe: GetSkillDamageExpandDesc not found"); return 0; }
+                StringBuilder diag = new StringBuilder();
+                for (int i = 0; i < GpHitEffectCandidates.Length; i++)
+                {
+                    int id = GpHitEffectCandidates[i];
+                    object desc = null;
+                    try
+                    {
+                        desc = mi.GetParameters().Length == 3
+                            ? mi.Invoke(null, new object[] { id, p, 0 })
+                            : mi.Invoke(null, new object[] { id });
+                    }
+                    catch { }
+                    if (desc == null) continue;
+                    int can = 0;
+                    try
+                    {
+                        object v = GetField(desc.GetType(), desc, "CanTriggerFightBackCounter");
+                        if (v != null) can = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+                    }
+                    catch { }
+                    if (diag.Length > 0) diag.Append(',');
+                    diag.Append(id).Append(':').Append(can);
+                    _gpHitEffectId = id;
+                    Log("JUDGE gp effect pick id=" + id + " CanTriggerFightBackCounter=" + can + " (valid SkillDamage desc; flag not used as 识破 gate)");
+                    return id;
+                }
+                Log("JUDGE gp effect probe: no valid SkillDamage desc among " + GpHitEffectCandidates.Length + " candidates diag=" + diag.ToString());
+            }
+            catch (Exception e)
+            {
+                Log("JUDGE gp effect probe fail " + e.GetType().Name + ": " + e.Message);
+            }
+            return 0;
+        }
+
+        private static ABGUCharacter FindGpHitCaster(ABGUCharacter p)
+        {
+            if (_gpHitCaster != null)
+            {
+                try
+                {
+                    if (_gpHitCaster.IsValidLowLevel() && !_gpHitCaster.IsPendingKill && !IsPlayerActor(_gpHitCaster))
+                        return _gpHitCaster;
+                }
+                catch { }
+                _gpHitCaster = null;
+            }
+            int now = Environment.TickCount;
+            if (now < _gpHitCasterNextScan) return null;
+            _gpHitCasterNextScan = now + 1000;
+            try
+            {
+                FVector pp = p.GetActorLocation();
+                TObjectIterator<ABGUCharacter> it = UObject.GetObjects<ABGUCharacter>(
+                    EObjectFlags.NoFlags, true, EInternalObjectFlags.None);
+                ABGUCharacter best = null;
+                float bestD = 8000f;
+                foreach (ABGUCharacter c in it)
+                {
+                    if (c == null || c.IsPendingKill || IsPlayerActor(c)) continue;
+                    FVector cp;
+                    try { cp = c.GetActorLocation(); } catch { continue; }
+                    float dx = (float)(cp.mX - pp.mX);
+                    float dy = (float)(cp.mY - pp.mY);
+                    float dz = (float)(cp.mZ - pp.mZ);
+                    float d = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (d < bestD) { best = c; bestD = d; }
+                }
+                if (best != null)
+                {
+                    _gpHitCaster = best;
+                    string cn = "?";
+                    try { cn = best.GetName(); } catch { }
+                    Log("JUDGE gp caster pick " + cn + " dist=" + bestD.ToString("F0", CultureInfo.InvariantCulture));
+                    return best;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>
+        /// 仅在 UMG 上画一个 0.2s（_animMs 按全局倍速走）的黄色立方体线框，中心就是
+        /// AActor.GetActorLocation()（不是相机/屏幕坐标）。用 alwaysShow=true 绕过 show_dmg=0 隐藏。
+        /// 这不是游戏碰撞体，只做视觉提示；真正受击由 FireGpHit 发出的原生受击事件完成
+        /// （优先 Evt_TriggerNormalDamageEvent，回退直接调用 BUS_BeAttackedComp.OnHandleNormalDamageEffect）。
+        /// </summary>
+        private static void DrawGpSelfHitBox(ABGUCharacter p)
+        {
+            UWorld world = null;
+            try { world = p.World; } catch { }
+            if (world == null) world = _lastWorld;
+            if (world == null) { Log("JUDGE gp box skip: world null"); return; }
+            FVector c = p.GetActorLocation();
+            float h = 55f;
+            FVector[] v = new FVector[8];
+            for (int i = 0; i < 8; i++)
+            {
+                v[i] = new FVector
+                {
+                    mX = c.mX + ((i & 1) != 0 ? h : -h),
+                    mY = c.mY + ((i & 2) != 0 ? h : -h),
+                    mZ = c.mZ + ((i & 4) != 0 ? h : -h)
+                };
+            }
+            int[,] edges = new int[,]
+            {
+                {0,1},{2,3},{4,5},{6,7},
+                {0,2},{1,3},{4,6},{5,7},
+                {0,4},{1,5},{2,6},{3,7}
+            };
+            string key = "gp:selfhit#" + _gpHitCount;
+            for (int i = 0; i < 12; i++)
+            {
+                int a = edges[i, 0], b = edges[i, 1];
+                AddLinePair(key + ":" + i, v[a], v[b], world, false, 200, 2.4f,
+                    null, default(FName), default(FVector), default(FVector), null, false, false,
+                    0, 0, 0, true);
+            }
+            Log("JUDGE gp self-hit yellow box drawn at player CENTER x=" + c.mX.ToString("F0", CultureInfo.InvariantCulture) +
+                " y=" + c.mY.ToString("F0", CultureInfo.InvariantCulture) + " z=" + c.mZ.ToString("F0", CultureInfo.InvariantCulture) +
+                " half=" + h.ToString("F0", CultureInfo.InvariantCulture) + " dur=200ms(gamescale) lines=12 alwaysShow=1");
         }
 
         private static void ApplyFallbackDilation()
@@ -6557,7 +7172,8 @@ namespace BMWShapeBridge
             if (p == null)
             {
                 TrainerMenu.SetCurrent(float.NaN, float.NaN, float.NaN, _focusLock, _invincible, _poiseEnabled,
-                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
+                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset,
+                    _modEnabled, _showWarn, _showDamage, _showBpod);
                 return;
             }
             try
@@ -6566,7 +7182,8 @@ namespace BMWShapeBridge
                 float fm = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.PevalueMax);
                 float atk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
                 TrainerMenu.SetCurrent(f, fm, atk, _focusLock, _invincible, _poiseEnabled,
-                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset);
+                    _globalSpeed, _slowPreset, _fastPreset, _focusPreset,
+                    _modEnabled, _showWarn, _showDamage, _showBpod);
             }
             catch { }
         }

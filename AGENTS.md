@@ -4,14 +4,14 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.8-beta**（测试版 0.8；内部迭代号为 1.11.0）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.8-beta**（测试版 0.8；内部迭代号为 1.12.7）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
 ## 0. 硬规则（先看）
 
 1. **Agent 不启动游戏。** 游戏由用户从 Steam 启动/退出；部署、替换 DLL、改配置都必须在游戏完全关闭时进行。
-2. **只新增/替换本 Mod 的二进制和脚本。** 不要用自己的文件覆盖 CSharpLoader、UE4SS、游戏 DLL、pak 或存档。安装前备份目标文件。
+2. **只新增/替换本 Mod 的二进制、脚本和素材。** 不要用自己的文件覆盖 CSharpLoader、UE4SS、游戏 DLL、pak 或存档。安装前备份目标文件。
 3. **不把游戏程序集、提取的 C# 引用 DLL、游戏资源、日志、个人路径、token 提交到 Git。** `refs/` 已在 `.gitignore` 中。
 4. **源码为唯一真值。** `dist/` 是 `scripts/build.ps1` 的产物；需要发布时从源码重建，不要手改 DLL/Lua 或让 `dist/` 与源码漂移。
 5. **不要在游戏线程做重活。** 全表扫描 UObject、逐帧文件 I/O、每事件 `TryRunOnGameThread`、在菜单线程直接调游戏 API 都是已经踩过的闪退/撞库点。
@@ -32,7 +32,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
   PollLoop（后台）：读 events.tsv -> 入队
   游戏线程 native ticker：消费事件、读 control.tsv、更新 UMG
   菜单线程（Win32）：F9 面板，只改自身状态 / 写 menu_cmd.txt
-  读取玩家属性并写 Pevalue / ImmueDamage / ImmueStiff 等（游戏线程）
+  读取玩家属性并写 Pevalue / ImmueDamage / ImmueStiff / 技能冷却等（游戏线程）
 
 原生 BMWSpeed.dll（src/Speed/BMWSpeed.cpp）
   patch 游戏目录模块 IAT 的 QueryPerformanceCounter
@@ -49,11 +49,12 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 |---|---|
 | `main.lua` | Lua hook、事件写出、`control.tsv` 生产者、热键、F9 命令接收 |
 | `BMWShapeBridge.cs` | 核心 Mod：轮询事件、shape/投射物读取、UMG、F9 命令、监测 |
-| `TrainerMenu.cs` | F9 独立 Win32 浮层线程 |
+| `TrainerMenu.cs` | F9 独立 Win32 浮层线程（System.Drawing 水墨界面） |
 | `HitboxWidgetFactory.cs` | UMG 控件池/画布/投影 |
 | `NativeSpeed.cs` | 加载 `BMWSpeed.dll`，延迟安装 QPC hook |
 | `BMWSpeed.cpp` | QPC 时间缩放原生实现 |
 | `VerifyBindings.cs` | 不启动游戏的 JIT 预检工具 |
+| `menu_bg.jpg` | F9 面板水墨背景（安装到 Mod 目录） |
 
 日志位置：`%LOCALAPPDATA%\b1\shape_bridge\`。`bridge.log` 是主日志；`events.tsv` 是事件流水；`events.tsv.lua.log` 是 Lua 侧 hook 结果。
 
@@ -73,7 +74,19 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 玩家精闪窗口状态：`BUS_PreciseDodgeComp.PreciseDodgeData` 的 `CurrentPreciseDodgeTimeSeconds`（窗口内 >0）。监测以此为准，不用“是否播放了闪身动作”代替。
 - 真实无敌：`EBGUSimpleState.ImmueDamage(1)`。`DmgDef=10000` 实际只到约 80% 减伤，v1.11.0 已删除自定义减伤输入和 DmgDef 写入；不要回退到改减伤数值来“无敌”。
 - 霸体：`EBGUSimpleState.ImmueStiff(17)`；写入 `Tenacity=99` 后读回仍为 0，不要回退到 Tenacity。每 50ms 检查并补齐，关闭时只移除本 Mod 自己加的状态。
-- 四判定开关：`control.tsv` 的 `judge_up` / `judge_down` / `judge_left` / `judge_right`；上=识破、下=退寸、左=翻滚必闪身、右=定身必瞬击。C# 只在对应开关打开时启用规则。
+- 方向键开关：`control.tsv` 的 `judge_up` / `spell_nocd` / `judge_left` / `judge_right`；`↑`=识破/退寸共用一键、`↓`=法术无冷却、`←`=翻滚必闪身、`→`=定身必瞬击。`judge_down` 字段已删除，旧 control 残留会被 Lua 启动重写忽略。
+
+### 2.1 识破/退寸与法术无冷却（v1.12.5 实机验收）
+
+- **↑ 识破/退寸（`judge_up`）**：同一键负责劈棍破棍式与戳棍退寸，只在 `ComboA_z_01`（含 `_weak`）/ `combob_z_01`（含 `qiang_combob_z_01`）切手重棍起点触发；按游戏时间 0.1s 后发一次自伤事件，0.2s 后结束。优先走 `BUS_EventCollectionCS.Evt_TriggerNormalDamageEvent`，delegate 为空时直接反射调用玩家的 `BUS_BeAttackedComp.OnHandleNormalDamageEffect`（`DmgReason=Skill(2)`，EffectID 20280704）。成功时日志 `immediate has288=1`、HP 不变；失败时 `HP DROPPED` 且真实扣血。**不要回补/限幅 HP**；0.2s 黄框只是视觉提示，不是弹射物/碰撞体。不要恢复 Buff 287/288、PreHR、`TriggerEffectToTarget` 等已否决路径。
+- **↓ 法术无冷却（`spell_nocd`）**：每游戏帧遍历 `BUS_SkillInstsCompSvr.SkillInstsData`（后备 `BUS_SkillInstsComp`），把 `SkillCanCastCooldownRemainingTime` 中 >0 的项清零，必要时把 `BeginCalcSkillPreCDTime` 置 -1；日志 `SPELLNOCD hooked ...` / `zeroed remaining cooldown entries=...`。`CancelSkillCD(33)` 只让检查函数放行、实际仍冷却，已废弃。
+
+### 2.2 F9 菜单（v1.12.7）
+
+- 面板 1320×920，水墨背景 `menu_bg.jpg`（Mod 目录或 `%LOCALAPPDATA%\b1\shape_bridge\`；缺失回退纯色渐变）。
+- 左块从上到下：判定框（检测总开关 / 闪身判定框 / 攻击判定框 / BPOD 身体框，4 个可点按钮）→ 数值调节 → 时间流速 → 状态开关；右块快捷键按方向键 / Num / Ctrl 分组。
+- 按钮经 `menu_cmd.txt` 发命令：`mod_toggle`、`show_warn=toggle`、`show_dmg=toggle`、`show_bpod=toggle`、`focus_lock=toggle`、`invincible=toggle`、`poise=toggle`、`speed=` 等；Lua 的 `enabled=` 供菜单显示检测总开关状态。
+- 菜单线程用 `System.Drawing`（编译需 `/r:System.Drawing.dll`）；安装/部署必须把 `menu_bg.jpg` 放到 Mod 目录。菜单线程不能调游戏对象。
 
 ---
 
@@ -145,7 +158,9 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 7. 是否真开精闪窗口：启用 `monitor.on` 后看 `MON PD enter/end` 的 `warnMax`。`warnMax=0` 才是“窗口开了但整段没有闪身判定框”；没有进入窗口不能证明招式实际能闪。
 8. 速度/热键无反应：看 `SPEEDHACK install patched=...`、`control.tsv` 的 `global=`、`focus_apply_seq=`、`focus_lock=`；F9 命令走 `menu_cmd.txt` 的 seq，被测试宿主推高后会被忽略。
 9. 技能效果范围（闪电等）：看 `bridge.log` 的 `SKILLTRIGGER` / `SKILLRANGE unsupported`；没有 `SKILLTRIGGER` 是 notify 没触发，`unsupported` 是范围类型没覆盖。
-10. 真实无敌 / 霸体 / 四判定：看 `bridge.log` 的 `INVINCIBLE immune=`、`POISE add ImmueStiff` / `POISE immuneStiff=`、`JUDGE` 行，以及 `control.tsv` 的 `invincible` / `poise` / `judge_*`；这些功能依赖游戏内部字段，游戏更新后可能失效。
+10. 真实无敌 / 霸体：看 `bridge.log` 的 `INVINCIBLE immune=`、`POISE add ImmueStiff` / `POISE immuneStiff=`，以及 `control.tsv` 的 `invincible` / `poise`。
+11. 方向键：`judge_up` / `spell_nocd` / `judge_left` / `judge_right` 在 `control.tsv`；`↑` 看 `JUDGE gp(...) arm self-hit`、`self-hit sent ... immediate has288=`、`HP DROPPED`；`↓` 看 `SPELLNOCD hooked` / `zeroed remaining cooldown entries`；`←` / `→` 看 `JUDGE left/right`。
+12. F9 菜单/背景：看 `MENU window ready`、`MENU background loaded ...`；`MENU thread fail` 多是 System.Drawing/加载异常；背景缺失回退纯色；菜单命令走 `menu_cmd.txt` 的 seq。
 
 不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
 
@@ -179,6 +194,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 ```
 
 - C# 使用 .NET Framework 4 的 `csc.exe`（C# 5 语法），不要引入 C# 6+ 语法。
+- F9 面板使用 `System.Drawing`：csc 必须加 `/r:System.Drawing.dll`（`scripts/build.ps1` 已处理）；`dist\` 与安装目录必须包含 `menu_bg.jpg`（`scripts/install.ps1` 已处理），缺失时菜单回退纯色渐变。
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
@@ -195,7 +211,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 部分 Boss/全部招式和全部 UI 的时间倍率尚未逐一验证。
 - 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
 - SkillEffect 范围目前仅覆盖 `AnnularSector` / `Circle`；其它 `RangeType` 只记录 `SKILLRANGE unsupported`，不要凭 Boss 名 / EffectID 补几何。
-- v1.11.0 的 `ImmueStiff(17)` 霸体、F9 的 Esc 关闭和四箭头判定仍以实机结果为准；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
+- v1.12.5 已实机验收 `↑` 识破/退寸与 `↓` 法术无冷却；失败时真实扣血且不回补是当前设计，不要恢复 HP 回补/限幅。
+- F9 新布局（v1.12.6/v1.12.7）主要以离线预览验证；游戏内 F9 的重新打开、拖动、按钮和背景加载仍以实机反馈为准；背景缺失回退纯色。
+- v1.11.0 的 `ImmueStiff(17)` 霸体和 F9 的 Esc 关闭保留；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
 
@@ -204,6 +222,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 ## 8. 提交/发布前检查
 
 - [ ] `scripts/build.ps1` 构建成功，`VerifyBindings` 输出 `ALL OK`
+- [ ] `build.ps1` 已引用 `System.Drawing.dll`，`dist\` 含 `menu_bg.jpg`，`install.ps1` 会安装它
 - [ ] Lua 语法通过（可用 Lua 解释器 `compile` 而不执行；不要在游戏里靠报错发现语法）
 - [ ] `dist/` 文件与源码版本一致
 - [ ] 没有提交日志、个人路径、游戏 DLL、token、临时 profile/cookie

@@ -4,7 +4,7 @@ BMWHitbox / BMWNativeObserver  v0.8-beta
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
     2) 全局倍速（QPC speedhack，菜单/败阵/过场/UI 都走同一时钟）
-    3) 热键与菜单控制（速度、显示开关、棍势、无敌、霸体、四判定）
+    3) 热键与菜单控制（速度、显示开关、棍势、无敌、霸体、方向键功能）
 
   热键（v1.7.2 小键盘；NumLock 必须开）：
     Ctrl+Num1          Mod 总开关（默认关）：开=注册判定 hook，关=注销 hook 不再检测
@@ -15,7 +15,7 @@ BMWHitbox / BMWNativeObserver  v0.8-beta
     Num5               保持满棍势 开关（风灵“无限棍势”对应；C# 每 50ms 补满）
     Num6               一次性回到预设棍势（预设值由 F9 的“棍势 应用”保存）
     Num7               霸体（ImmueStiff 免疫硬直）开关
-    ↑ / ↓ / ← / →      四判定开关：识破 / 退寸 / 翻滚必闪身 / 定身必瞬击
+    ↑ / ↓ / ← / →      箭头开关：↑识破+退寸必成功 / ↓法术无冷却 / ←翻滚必闪身 / →定身必瞬击
     Ctrl+Num5          快速预设切换（向风灵看齐，与 Num4 同功能）
     Num+ / Num-        全局加速 / 减速（每次 x2 / ÷2）
     Num.               复原：倍速回 1.0x（必需键，任何时候都有效）
@@ -190,8 +190,8 @@ local State = {
     focus_lock = false,       -- v1.7.2：保持满棍势（C# 每 50ms 补满 Pevalue）
     invincible = false,       -- v1.10.0：真实免伤（C# 加 ImmueDamage；不再写 DmgDef）
     poise = false,            -- v1.10.0/v1.11.0：霸体（C# 用 ImmueStiff(17) 免疫硬直）
-    judge_up = false,         -- v1.11.0：↑ 识破必成功
-    judge_down = false,       -- ↓ 退寸必成功
+    judge_up = false,         -- v1.12.0：↑ 识破+退寸必成功（劈棍破棍式/戳棍退寸共用一键）
+    spell_nocd = false,       -- v1.12.4/v1.12.5：↓ 法术无冷却（C# 每帧清零角色技能剩余CD）
     judge_left = false,       -- ← 翻滚必闪身
     judge_right = false,      -- → 定身必瞬击
     focus_apply_seq = 0,      -- v1.8.9：Num6 -> C# 应用已保存的预设棍势
@@ -658,6 +658,7 @@ local function write_control()
         local f = io.open(CONTROL, "w")
         if not f then return end
         f:write(string.format("paused=%d\n", State.paused and 1 or 0))
+        f:write(string.format("enabled=%d\n", State.enabled and 1 or 0))
         f:write(string.format("global=%.4f\n", State.global or 1.0))
         -- 兼容旧 C# 字段：玩家/Boss 不再单独调速，固定 1.0
         f:write("player=1.0000\n")
@@ -676,7 +677,7 @@ local function write_control()
         f:write(string.format("invincible=%d\n", State.invincible and 1 or 0))
         f:write(string.format("poise=%d\n", State.poise and 1 or 0))
         f:write(string.format("judge_up=%d\n", State.judge_up and 1 or 0))
-        f:write(string.format("judge_down=%d\n", State.judge_down and 1 or 0))
+        f:write(string.format("spell_nocd=%d\n", State.spell_nocd and 1 or 0))
         f:write(string.format("judge_left=%d\n", State.judge_left and 1 or 0))
         f:write(string.format("judge_right=%d\n", State.judge_right and 1 or 0))
         f:write(string.format("focus_apply_seq=%d\n", State.focus_apply_seq or 0))
@@ -1200,7 +1201,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-log("loaded v0.8-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=菜单(Esc关); Ctrl+Alt+F8=真实无敌; ↑识破 ↓退寸 ←闪身 →瞬击")
+log("loaded v0.8-beta; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=功能与快捷键菜单; Ctrl+Alt+F8=真实无敌; ↑识破+退寸 ↓法术无冷却 ←闪身 →瞬击")
     write_control()
 end)
 
@@ -1339,6 +1340,20 @@ local function toggle_judge(name)
     set_judge(name, not State[name])
 end
 
+-- v1.12.4/v1.12.5：↓ = 法术无冷却（C# 每帧清零技能剩余CD，并重置预冷却计时）
+local function set_spell_nocd(want)
+    want = want and true or false
+    if State.spell_nocd == want then return end
+    State.spell_nocd = want
+    signal_sfx(want)
+    write_control()
+    log("SPELLNOCD %s", want and "ON" or "OFF")
+end
+
+local function toggle_spell_nocd()
+    set_spell_nocd(not State.spell_nocd)
+end
+
 -- 最常用：Num1 进慢速预设（默认 0.1x），再按一次回原速（先注册普通键，再注册 Ctrl 组合）
 bind(Key.NUM_ONE, function() toggle_slow() end)
 
@@ -1376,9 +1391,9 @@ bind(Key.F8, CTRL_ALT, function() toggle_invincible() end)
 -- 霸体：Num7（与现有 Num 热键簇一致）
 bind(Key.NUM_SEVEN, function() toggle_poise() end)
 
--- v1.11.0：四箭头判定修改
-bind(Key.UP_ARROW, function() toggle_judge("judge_up") end)       -- 识破必成功
-bind(Key.DOWN_ARROW, function() toggle_judge("judge_down") end) -- 退寸必成功
+-- v1.12.0：箭头判定修改
+bind(Key.UP_ARROW, function() toggle_judge("judge_up") end)       -- 识破+退寸必成功
+bind(Key.DOWN_ARROW, function() toggle_spell_nocd() end)          -- 法术无冷却
 bind(Key.LEFT_ARROW, function() toggle_judge("judge_left") end) -- 翻滚必闪身
 bind(Key.RIGHT_ARROW, function() toggle_judge("judge_right") end) -- 定身必瞬击
 
@@ -1422,15 +1437,22 @@ function poll_menu_cmd()
     if fs then set_speed_preset("fast", tonumber(fs)); return end
     if cmd == "slow_toggle" then toggle_slow(); return end
     if cmd == "fast_toggle" then toggle_fast(); return end
+    if cmd == "mod_toggle" then toggle_mod(); return end
+    if cmd == "show_warn=toggle" then toggle_warn(); return end
+    if cmd == "show_dmg=toggle" then toggle_dmg(); return end
+    if cmd == "show_bpod=toggle" then toggle_bpod(); return end
     if cmd == "focus_lock=toggle" then toggle_focus_lock(); return end
     if cmd == "invincible=toggle" then toggle_invincible(); return end
     if cmd == "poise=toggle" then toggle_poise(); return end
+    if cmd == "spell_nocd=toggle" then toggle_spell_nocd(); return end
     local fl = cmd:match("^focus_lock=([01])$")
     if fl then set_focus_lock(fl == "1"); return end
     local iv = cmd:match("^invincible=([01])$")
     if iv then set_invincible(iv == "1"); return end
     local ps = cmd:match("^poise=([01])$")
     if ps then set_poise(ps == "1"); return end
+    local sn = cmd:match("^spell_nocd=([01])$")
+    if sn then set_spell_nocd(sn == "1"); return end
 end
 
 -- 注意：RegisterLoadMapPreHook/PostHook 会让后续 RegisterHook 抛 C++ 异常（0xe06d7363），

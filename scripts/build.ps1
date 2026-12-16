@@ -113,6 +113,7 @@ try {
         ('/r:' + (Join-Path $RefDir 'B1UI_GSE.Script.dll')),
         ('/r:' + (Join-Path $RefDir 'b1.NativePlugins.dll')),
         ('/r:' + (Join-Path $RefDir 'GSE.ProtobufDB.dll')),
+        '/r:System.Drawing.dll',
         (Join-Path $shapeDir 'HitboxWidgetFactory.cs'),
         (Join-Path $shapeDir 'TrainerMenu.cs'),
         (Join-Path $shapeDir 'NativeSpeed.cs'),
@@ -125,6 +126,7 @@ try {
     foreach ($name in @('sfx_on.wav', 'sfx_off.wav')) {
         Copy-Item -LiteralPath (Join-Path $root ('assets\' + $name)) -Destination (Join-Path $dist $name) -Force
     }
+    Copy-Item -LiteralPath (Join-Path $root 'assets\menu_bg.jpg') -Destination (Join-Path $dist 'menu_bg.jpg') -Force
 
     if (-not $SkipVerify) {
         $verifySrc = Join-Path $root 'src\VerifyBindings\VerifyBindings.cs'

@@ -1,5 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -33,6 +36,10 @@ namespace BMWShapeBridge
         private static bool _curFocusLock;
         private static bool _curInvincible;
         private static bool _curPoise;
+        private static bool _curModEnabled;
+        private static bool _curShowWarn;
+        private static bool _curShowDmg;
+        private static bool _curShowBpod;
         private static string _status = "就绪";
 
         // v1.8.2：只在数值/开关真的变化时重绘，避免 200ms 定时器导致整个窗口闪烁。
@@ -46,6 +53,10 @@ namespace BMWShapeBridge
         private static bool _shownFocusLock;
         private static bool _shownInvincible;
         private static bool _shownPoise;
+        private static bool _shownModEnabled;
+        private static bool _shownShowWarn;
+        private static bool _shownShowDmg;
+        private static bool _shownShowBpod;
         private static bool _readoutReady;
 
         private static bool _cmdPending;
@@ -55,20 +66,29 @@ namespace BMWShapeBridge
         private static string _luaCmdPath;
         private static int _luaSeq;
 
-        // GDI resources
+        // GDI resources (v1.12.6 "墨色行旅": black-ink wash, pine-soot green + bone white + one cinnabar dot)
         private static IntPtr _brushBg, _brushCard, _brushInput, _brushAccent, _brushAccentDark, _brushSecondary, _brushSecondaryDark, _brushBorder;
-        private static IntPtr _fontTitle, _fontH1, _fontLabel, _fontSmall, _fontButton, _fontEdit, _fontLegendKey, _fontLegend, _fontClose;
+        private static IntPtr _fontTitle, _fontH1, _fontLabel, _fontSmall, _fontButton, _fontEdit, _fontLegendKey, _fontLegend, _fontClose, _fontEyebrow, _fontValue;
+        private static Image _menuBg;
+        private static bool _menuBgTried;
+        private const int MenuW = 1320;
+        private const int MenuH = 920;
 
-        private static readonly int ColBg = RGB(20, 20, 24);
-        private static readonly int ColCard = RGB(32, 32, 38);
-        private static readonly int ColInput = RGB(48, 48, 56);
-        private static readonly int ColAccent = RGB(74, 144, 255);
-        private static readonly int ColAccentDark = RGB(45, 105, 200);
-        private static readonly int ColSecondary = RGB(56, 56, 64);
-        private static readonly int ColSecondaryDark = RGB(38, 38, 44);
-        private static readonly int ColBorder = RGB(68, 68, 78);
-        private static readonly int ColText = RGB(235, 235, 240);
-        private static readonly int ColMuted = RGB(150, 150, 162);
+        private static readonly int ColBg = RGB(7, 12, 11);
+        private static readonly int ColCard = RGB(12, 19, 17);
+        private static readonly int ColInput = RGB(7, 14, 12);
+        private static readonly int ColAccent = RGB(153, 177, 163);          // 雨过天青的灰绿，不是金色
+        private static readonly int ColAccentDark = RGB(82, 106, 92);
+        private static readonly int ColSecondary = RGB(23, 34, 30);
+        private static readonly int ColSecondaryDark = RGB(14, 23, 20);
+        private static readonly int ColBorder = RGB(74, 91, 82);
+        private static readonly int ColText = RGB(236, 234, 223);             // 骨白/宣纸白
+        private static readonly int ColMuted = RGB(158, 169, 159);
+        private static readonly int ColHighlight = RGB(209, 220, 208);
+        private static readonly int ColValue = RGB(224, 229, 216);
+        private static readonly int ColOnText = RGB(10, 18, 15);
+        private static readonly int ColFaint = RGB(112, 127, 117);
+        private static readonly int ColSeal = RGB(164, 83, 67);               // 唯一一点朱砂：页脚状态点
 
         public static bool Visible { get { return _visible; } }
 
@@ -104,7 +124,9 @@ namespace BMWShapeBridge
             }
         }
 
-        public static void SetCurrent(float focus, float focusMax, float atk, bool focusLock, bool invincible, bool poise, float speed, float slowPreset, float fastPreset, float focusPreset)
+        public static void SetCurrent(float focus, float focusMax, float atk, bool focusLock, bool invincible, bool poise,
+                                      float speed, float slowPreset, float fastPreset, float focusPreset,
+                                      bool modEnabled, bool showWarn, bool showDmg, bool showBpod)
         {
             lock (Sync)
             {
@@ -118,6 +140,10 @@ namespace BMWShapeBridge
                 _curSlowPreset = slowPreset;
                 _curFastPreset = fastPreset;
                 _curFocusPreset = focusPreset;
+                _curModEnabled = modEnabled;
+                _curShowWarn = showWarn;
+                _curShowDmg = showDmg;
+                _curShowBpod = showBpod;
             }
         }
 
@@ -212,12 +238,12 @@ namespace BMWShapeBridge
 
                 int sw = GetSystemMetrics(0);
                 int sh = GetSystemMetrics(1);
-                int x = Math.Max(0, (sw - 900) / 2);
-                int y = Math.Max(0, (sh - 620) / 2);
+                int x = Math.Max(0, (sw - MenuW) / 2);
+                int y = Math.Max(0, (sh - MenuH) / 2);
                 IntPtr hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                    "BMWTrainerMenuClass", "黑神话 Mod 菜单",
+                    "BMWTrainerMenuClass", "黑神话：悟空 · 行旅绘卷",
                     WS_POPUP | WS_CLIPCHILDREN,
-                    x, y, 900, 620, IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
+                    x, y, MenuW, MenuH, IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
                 if (hwnd == IntPtr.Zero)
                 {
                     Log("MENU CreateWindowEx failed err=" + Marshal.GetLastWin32Error());
@@ -226,30 +252,34 @@ namespace BMWShapeBridge
                 _hwnd = hwnd;
                 try
                 {
-                    IntPtr rgn = CreateRoundRectRgn(0, 0, 901, 621, 30, 30);
+                    IntPtr rgn = CreateRoundRectRgn(0, 0, MenuW + 1, MenuH + 1, 34, 34);
                     if (rgn != IntPtr.Zero) SetWindowRgn(hwnd, rgn, true);
                 }
                 catch { }
 
                 // 输入框（无标准边框；背景/边框由父窗口自绘）
-                CreateChild(hwnd, "EDIT", "", 328, 146, 90, 28, 102, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
-                CreateChild(hwnd, "EDIT", "", 328, 188, 90, 28, 105, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
-                CreateChild(hwnd, "EDIT", "", 212, 348, 84, 28, 116, _fontEdit, ES_AUTOHSCROLL);
-                CreateChild(hwnd, "EDIT", "", 252, 386, 84, 28, 120, _fontEdit, ES_AUTOHSCROLL);
-                CreateChild(hwnd, "EDIT", "", 252, 424, 84, 28, 122, _fontEdit, ES_AUTOHSCROLL);
+                CreateChild(hwnd, "EDIT", "", 560, 424, 130, 44, 102, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
+                CreateChild(hwnd, "EDIT", "", 560, 474, 130, 44, 105, _fontEdit, ES_NUMBER | ES_AUTOHSCROLL);
+                CreateChild(hwnd, "EDIT", "", 334, 574, 124, 42, 116, _fontEdit, ES_AUTOHSCROLL);
+                CreateChild(hwnd, "EDIT", "", 334, 624, 124, 38, 120, _fontEdit, ES_AUTOHSCROLL);
+                CreateChild(hwnd, "EDIT", "", 334, 670, 124, 38, 122, _fontEdit, ES_AUTOHSCROLL);
 
                 // 按钮（owner-draw）
-                CreateChild(hwnd, "BUTTON", "应用", 430, 146, 70, 28, 103, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "应用", 430, 188, 70, 28, 106, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "应用", 304, 348, 62, 28, 117, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "慢速", 374, 348, 54, 28, 118, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "快速", 436, 348, 54, 28, 119, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "应用", 344, 386, 62, 28, 121, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "应用", 344, 424, 62, 28, 123, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "满棍势 · 关", 40, 504, 218, 32, 113, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "无敌 · 关", 268, 504, 218, 32, 114, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "霸体 · 关", 496, 504, 218, 32, 115, _fontButton, BS_OWNERDRAW);
-                CreateChild(hwnd, "BUTTON", "×", 844, 14, 36, 34, 112, _fontClose, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "检测总开关 · 关", 76, 310, 172, 44, 130, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "闪身判定框 · 关", 256, 310, 172, 44, 131, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "攻击判定框 · 关", 436, 310, 172, 44, 132, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "BPOD 身体框 · 关", 616, 310, 172, 44, 133, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "应用", 706, 424, 90, 44, 103, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "应用", 706, 474, 90, 44, 106, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "设定", 470, 574, 88, 42, 117, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "切到慢速", 572, 574, 112, 42, 118, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "切到快速", 696, 574, 112, 42, 119, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "保存并应用", 470, 624, 130, 38, 121, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "保存并应用", 470, 670, 130, 38, 123, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "满棍势 · 关", 76, 770, 230, 48, 113, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "无敌 · 关", 320, 770, 230, 48, 114, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "霸体 · 关", 564, 770, 230, 48, 115, _fontButton, BS_OWNERDRAW);
+                CreateChild(hwnd, "BUTTON", "×", 1258, 30, 36, 36, 112, _fontClose, BS_OWNERDRAW);
 
                 SendMessageW(GetDlgItem(hwnd, 102), EM_SETLIMITTEXT, new IntPtr(6), IntPtr.Zero);
                 SendMessageW(GetDlgItem(hwnd, 105), EM_SETLIMITTEXT, new IntPtr(6), IntPtr.Zero);
@@ -285,6 +315,7 @@ namespace BMWShapeBridge
 
         private static void CreateResources()
         {
+            LoadMenuBackground();
             _brushBg = CreateSolidBrush(ColBg);
             _brushCard = CreateSolidBrush(ColCard);
             _brushInput = CreateSolidBrush(ColInput);
@@ -294,18 +325,59 @@ namespace BMWShapeBridge
             _brushSecondaryDark = CreateSolidBrush(ColSecondaryDark);
             _brushBorder = CreateSolidBrush(ColBorder);
 
-            _fontTitle = CreateFontW(-26, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontH1 = CreateFontW(-18, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontLabel = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontSmall = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontButton = CreateFontW(-14, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontEdit = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontLegendKey = CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontLegend = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-            _fontClose = CreateFontW(-22, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+            // 书卷气：主标题用行楷，栏目用楷体，正文用等线（细而透气）；数字用 Segoe UI 軽字重。
+            _fontTitle = CreateFontW(-54, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "STXingkai");
+            _fontH1 = CreateFontW(-27, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "STKaiti");
+            _fontLabel = CreateFontW(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontSmall = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontButton = CreateFontW(-18, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontEdit = CreateFontW(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontLegendKey = CreateFontW(-17, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontLegend = CreateFontW(-17, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontClose = CreateFontW(-26, 0, 0, 0, 300, 0, 0, 0, 1, 0, 0, 5, 0, "DengXian");
+            _fontEyebrow = CreateFontW(-18, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "STKaiti");
+            _fontValue = CreateFontW(-24, 0, 0, 0, 300, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
 
             if (_brushBg == IntPtr.Zero) _brushBg = CreateSolidBrush(ColBg);
             if (_fontTitle == IntPtr.Zero) _fontTitle = GetStockObject(DEFAULT_GUI_FONT);
+        }
+
+        private static void LoadMenuBackground()
+        {
+            if (_menuBgTried) return;
+            _menuBgTried = true;
+            string asmDir = "";
+            try
+            {
+                string loc = typeof(TrainerMenu).Assembly.Location;
+                if (!string.IsNullOrEmpty(loc)) asmDir = Path.GetDirectoryName(loc);
+            }
+            catch { }
+            string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "b1", "shape_bridge");
+            string[] candidates = new string[] {
+                Path.Combine(asmDir ?? "", "menu_bg.jpg"),
+                Path.Combine(dataDir, "menu_bg.jpg"),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory ?? "", "menu_bg.jpg")
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(candidates[i]) || !File.Exists(candidates[i])) continue;
+                    using (Image src = Image.FromFile(candidates[i]))
+                    {
+                        // Copy pixels so the file is not locked while the game is running.
+                        _menuBg = new Bitmap(src);
+                    }
+                    Log("MENU background loaded " + candidates[i] + " " + _menuBg.Width + "x" + _menuBg.Height);
+                    return;
+                }
+                catch (Exception e)
+                {
+                    Log("MENU background load fail " + candidates[i] + " " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+            Log("MENU background missing; using ink-green gradient fallback");
         }
 
         private static void CreateChild(IntPtr parent, string cls, string text, int x, int y, int w, int h,
@@ -370,19 +442,21 @@ namespace BMWShapeBridge
         {
             if (!_visible) return;
             float f, fm, atk, speed, slowPreset, fastPreset, focusPreset;
-            bool fl, inv, poise;
+            bool fl, inv, poise, modOn, showWarn, showDmg, showBpod;
             lock (Sync)
             {
                 f = _curFocus; fm = _curFocusMax; atk = _curAtk; speed = _curSpeed;
                 slowPreset = _curSlowPreset; fastPreset = _curFastPreset; focusPreset = _curFocusPreset;
                 fl = _curFocusLock; inv = _curInvincible; poise = _curPoise;
+                modOn = _curModEnabled; showWarn = _curShowWarn; showDmg = _curShowDmg; showBpod = _curShowBpod;
             }
             bool changed = !_readoutReady ||
                 Diff(f, _shownFocus) || Diff(fm, _shownFocusMax) || Diff(atk, _shownAtk) ||
                 Diff(speed, _shownSpeed) ||
                 Diff(slowPreset, _shownSlowPreset) || Diff(fastPreset, _shownFastPreset) ||
                 Diff(focusPreset, _shownFocusPreset) ||
-                fl != _shownFocusLock || inv != _shownInvincible || poise != _shownPoise;
+                fl != _shownFocusLock || inv != _shownInvincible || poise != _shownPoise ||
+                modOn != _shownModEnabled || showWarn != _shownShowWarn || showDmg != _shownShowDmg || showBpod != _shownShowBpod;
             if (!changed) return;
 
             if (!_readoutReady || fl != _shownFocusLock)
@@ -391,10 +465,20 @@ namespace BMWShapeBridge
                 SetWindowTextW(GetDlgItem(_hwnd, 114), "无敌 · " + (inv ? "开" : "关"));
             if (!_readoutReady || poise != _shownPoise)
                 SetWindowTextW(GetDlgItem(_hwnd, 115), "霸体 · " + (poise ? "开" : "关"));
+            if (!_readoutReady || modOn != _shownModEnabled)
+                SetWindowTextW(GetDlgItem(_hwnd, 130), "检测总开关 · " + (modOn ? "开" : "关"));
+            if (!_readoutReady || showWarn != _shownShowWarn)
+                SetWindowTextW(GetDlgItem(_hwnd, 131), "闪身判定框 · " + (showWarn ? "开" : "关"));
+            if (!_readoutReady || showDmg != _shownShowDmg)
+                SetWindowTextW(GetDlgItem(_hwnd, 132), "攻击判定框 · " + (showDmg ? "开" : "关"));
+            if (!_readoutReady || showBpod != _shownShowBpod)
+                SetWindowTextW(GetDlgItem(_hwnd, 133), "BPOD 身体框 · " + (showBpod ? "开" : "关"));
 
             _shownFocus = f; _shownFocusMax = fm; _shownAtk = atk; _shownSpeed = speed;
             _shownSlowPreset = slowPreset; _shownFastPreset = fastPreset; _shownFocusPreset = focusPreset;
-            _shownFocusLock = fl; _shownInvincible = inv; _shownPoise = poise; _readoutReady = true;
+            _shownFocusLock = fl; _shownInvincible = inv; _shownPoise = poise;
+            _shownModEnabled = modOn; _shownShowWarn = showWarn; _shownShowDmg = showDmg; _shownShowBpod = showBpod;
+            _readoutReady = true;
             InvalidateRect(_hwnd, IntPtr.Zero, false);
         }
 
@@ -507,7 +591,7 @@ namespace BMWShapeBridge
                             pt.X = x;
                             pt.Y = y;
                             ScreenToClient(hWnd, ref pt);
-                            if (pt.Y < 64) return new IntPtr(2); // HTCAPTION
+                            if (pt.Y < 232) return new IntPtr(2); // HTCAPTION：整个标题区（卡片从246开始）都可拖动
                             return DefWindowProcW(hWnd, msg, wParam, lParam);
                         }
                     case WM_ERASEBKGND:
@@ -541,6 +625,10 @@ namespace BMWShapeBridge
                                 else if (id == 113) { SendLuaCommand("focus_lock=toggle"); SetStatus("已发送: 满棍势切换"); }
                                 else if (id == 114) { SendLuaCommand("invincible=toggle"); SetStatus("已发送: 无敌切换"); }
                                 else if (id == 115) { SendLuaCommand("poise=toggle"); SetStatus("已发送: 霸体切换"); }
+                                else if (id == 130) { SendLuaCommand("mod_toggle"); SetStatus("已发送: 检测总开关切换"); }
+                                else if (id == 131) { SendLuaCommand("show_warn=toggle"); SetStatus("已发送: 闪身判定框切换"); }
+                                else if (id == 132) { SendLuaCommand("show_dmg=toggle"); SetStatus("已发送: 攻击判定框切换"); }
+                                else if (id == 133) { SendLuaCommand("show_bpod=toggle"); SetStatus("已发送: BPOD 身体框切换"); }
                                 else if (id == 112) HideMenu(true);
                             }
                             return IntPtr.Zero;
@@ -562,7 +650,7 @@ namespace BMWShapeBridge
 
         private static void Paint(IntPtr hWnd)
         {
-            // v1.8.2：内存 DC 双缓冲，避免父窗口重绘时整块面板闪烁。
+            // 内存 DC 双缓冲，避免父窗口整块重绘时闪烁。
             IntPtr screenDc = GetDCEx(hWnd, IntPtr.Zero, DCX_CACHE | DCX_CLIPCHILDREN);
             if (screenDc == IntPtr.Zero) screenDc = GetDC(hWnd);
             if (screenDc == IntPtr.Zero) return;
@@ -590,37 +678,49 @@ namespace BMWShapeBridge
             }
             FillRect(hdc, ref rc, _brushBg);
 
-            // Cards
-            DrawCard(hdc, 24, 104, 512, 196);
-            DrawCard(hdc, 24, 312, 512, 156);
-            DrawCard(hdc, 24, 480, 512, 80);
-            DrawCard(hdc, 552, 104, 324, 392);
-            // Field borders (draw before child edit windows; parent is clipped to child rects but border shows)
-            DrawField(hdc, 326, 144, 94, 32);
-            DrawField(hdc, 326, 186, 94, 32);
-            DrawField(hdc, 210, 346, 88, 32);
-            DrawField(hdc, 250, 384, 88, 32);
-            DrawField(hdc, 250, 422, 88, 32);
+            // v1.12.7：功能优先。左面板是一个整体（判定框 → 数值调节 → 时间流速 → 状态开关），
+            // 右面板是真正分组清楚的快捷键表；全部去包边/去编号/去花哨底纹。
+            using (Graphics g = Graphics.FromHdc(hdc))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                DrawMenuBackdrop(g, pw, ph);
 
-            // Header / titles
-            DrawTextAt(hdc, "黑神话 Mod 菜单", 28, 10, 600, 32, _fontTitle, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "F9 / Esc 开关 · 数值设置 · 速度预设/开关直连游戏", 30, 40, 700, 20, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            FillRectColor(hdc, 24, 76, 852, 1, _brushBorder);
+                // 只有两块薄墨底板：左=功能，右=快捷键。无描边、无包边。
+                DrawGlassPanel(g, 44, 246, 784, 628);
+                DrawGlassPanel(g, 848, 246, 428, 628);
 
-            DrawTextAt(hdc, "数值设置", 40, 110, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "游戏速度", 40, 318, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "开关", 40, 486, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "快捷键", 572, 110, 300, 22, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "只显示在游戏前台 · Alt+Tab 自动隐藏", 572, 486, 300, 18, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                // 无边框输入槽（只靠较深的纯色块表示可输入区）。
+                DrawInputFrame(g, 556, 420, 138, 52);
+                DrawInputFrame(g, 556, 470, 138, 52);
+                DrawInputFrame(g, 330, 570, 132, 50);
+                DrawInputFrame(g, 330, 621, 132, 44);
+                DrawInputFrame(g, 330, 667, 132, 44);
+
+                // 组间只用极淡发丝线分隔，不是框。
+                using (Pen sep = new Pen(Color.FromArgb(34, 158, 179, 165), 1f))
+                {
+                    g.DrawLine(sep, 76, 368, 796, 368);
+                    g.DrawLine(sep, 76, 528, 796, 528);
+                    g.DrawLine(sep, 76, 718, 796, 718);
+                    g.DrawLine(sep, 876, 308, 1248, 308);
+                }
+                using (Pen rule = new Pen(Color.FromArgb(40, 150, 172, 159), 1f))
+                    g.DrawLine(rule, 48, 879, 1272, 879);
+                using (SolidBrush dot = new SolidBrush(ARGB(ColSeal, 225)))
+                    g.FillEllipse(dot, 52, 893, 7, 7);
+            }
 
             float f, fm, atk, speed, slowPreset, fastPreset, focusPreset;
-            bool fl, inv;
+            bool fl, inv, poise;
             string status;
             lock (Sync)
             {
                 f = _curFocus; fm = _curFocusMax; atk = _curAtk; speed = _curSpeed;
                 slowPreset = _curSlowPreset; fastPreset = _curFastPreset; focusPreset = _curFocusPreset;
-                fl = _curFocusLock; inv = _curInvincible; status = _status;
+                fl = _curFocusLock; inv = _curInvincible; poise = _curPoise; status = _status;
             }
             string fs = float.IsNaN(f) || float.IsNaN(fm) ? "-- / --" :
                 f.ToString("0.#", CultureInfo.InvariantCulture) + " / " + fm.ToString("0.#", CultureInfo.InvariantCulture);
@@ -630,23 +730,72 @@ namespace BMWShapeBridge
             string fst = float.IsNaN(fastPreset) ? "--" : fastPreset.ToString("0.###", CultureInfo.InvariantCulture) + "x";
             string fp = float.IsNaN(focusPreset) ? "--" : focusPreset.ToString("0.#", CultureInfo.InvariantCulture);
 
-            DrawTextAt(hdc, "棍势 " + fs + "   预设 " + fp, 40, 146, 280, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "攻击   当前 " + as_, 40, 188, 280, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "↑识破  ↓退寸  ←翻滚闪身  →定身瞬击", 40, 230, 468, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "当前 " + ss, 40, 348, 165, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "Num1 慢速值  " + slo, 40, 386, 205, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "Ctrl+Num5 快速值  " + fst, 40, 424, 205, 22, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            // ---------- 标题区：不造词、不编号。 ----------
+            DrawTextAt(hdc, "判 定 框  MOD", 57, 25, 720, 24, _fontEyebrow, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "F9 呼出  ·  Esc 收起", 860, 27, 370, 24, _fontSmall, ColMuted, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "黑神话：悟空", 58, 49, 800, 72, _fontTitle, RGB(2, 5, 4), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "黑神话：悟空", 56, 47, 800, 72, _fontTitle, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "判定框与辅助功能", 57, 118, 580, 34, _fontH1, ColHighlight, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "开启检测后显示判定框；数值、时间与状态调整即时生效。", 57, 166, 790, 26, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-            string[] keys = { "F9", "Num5", "Num6", "Ctrl+Alt+F8", "Num1", "Num4 / Ctrl+Num5", "Num.", "Num+ / Num-", "Ctrl+Num1", "Num2 / Num3", "Ctrl+Num3", "Ctrl+Num/", "Num7" };
-            string[] acts = { "打开 / 关闭（Esc）", "保持满棍势", "回到预设棍势", "真·无敌（免伤）", "慢速切换 / 复原", "快速切换", "复原 1.0x", "加速 / 减速", "检测开关", "闪身判定框 / 攻击判定框", "BPOD 身体框", "暂停 / 恢复", "霸体（免硬直）" };
-            for (int i = 0; i < keys.Length; i++)
+            // ---------- 左面板：功能（不再分 01/02/03 小卡片） ----------
+            DrawTextAt(hdc, "判定框", 76, 264, 220, 36, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "蓝色：闪身时机  ·  黄色：攻击判定", 480, 268, 316, 28, _fontSmall, ColMuted, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+
+            DrawTextAt(hdc, "数值调节", 76, 376, 260, 36, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "当前棍势", 76, 426, 145, 40, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, fs, 230, 423, 200, 40, _fontValue, ColValue, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "预设 " + fp, 440, 431, 108, 28, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "当前攻击", 76, 476, 145, 40, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, as_, 230, 473, 200, 40, _fontValue, ColValue, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            DrawTextAt(hdc, "时间流速", 76, 530, 260, 36, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "当前流速", 76, 579, 110, 38, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, ss, 190, 576, 132, 40, _fontValue, ColValue, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "慢速预设  " + slo, 76, 627, 242, 32, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "按 Num1 切换，再按复原", 610, 626, 186, 30, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "快速预设  " + fst, 76, 673, 242, 32, _fontLabel, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "按 Num4 / Ctrl+Num5 切换", 610, 672, 186, 30, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            DrawTextAt(hdc, "状态开关", 76, 726, 260, 36, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            // ---------- 右面板：快捷键，按键盘区域分组，不分 04、不铺花底 ----------
+            DrawTextAt(hdc, "快捷键", 880, 262, 220, 38, _fontH1, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            DrawTextAt(hdc, "方向键", 880, 336, 300, 22, _fontEyebrow, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            string[] dirKeys = { "↑", "↓", "←", "→" };
+            string[] dirActs = { "识破 / 退寸", "法术无冷却", "翻滚必闪身", "定身必瞬击" };
+            for (int i = 0; i < dirKeys.Length; i++)
             {
-                int y = 146 + i * 28;
-                DrawTextAt(hdc, keys[i], 572, y, 154, 20, _fontLegendKey, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-                DrawTextAt(hdc, acts[i], 726, y, 146, 20, _fontLegend, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                int top = 360 + i * 22;
+                DrawTextAt(hdc, dirKeys[i], 880, top - 1, 174, 24, _fontLabel, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                DrawTextAt(hdc, dirActs[i], 1060, top, 190, 22, _fontLegend, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             }
 
-            DrawTextAt(hdc, status, 24, 580, 852, 20, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "Num 数字键", 880, 450, 300, 22, _fontEyebrow, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            string[] numKeys = { "Num1", "Num4", "Num5", "Num6", "Num7", "Num+ / Num-", "Num.", "Num2", "Num3" };
+            string[] numActs = { "慢速预设切换 / 复原", "快速预设切换 / 复原", "保持满棍势", "回到预设棍势", "霸体（免硬直）", "加速 / 减速", "复原 1.0x", "闪身判定框（蓝）", "攻击判定框（黄）" };
+            for (int i = 0; i < numKeys.Length; i++)
+            {
+                int top = 474 + i * 22;
+                DrawTextAt(hdc, numKeys[i], 880, top, 174, 22, _fontLegendKey, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                DrawTextAt(hdc, numActs[i], 1060, top, 190, 22, _fontLegend, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            }
+
+            DrawTextAt(hdc, "Ctrl 组合", 880, 678, 300, 22, _fontEyebrow, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            string[] ctrlKeys = { "Ctrl+Num1", "Ctrl+Num5", "Ctrl+Num3", "Ctrl+Num/", "Ctrl+Num.", "Ctrl+Alt+F8" };
+            string[] ctrlActs = { "检测总开关", "快速预设（同 Num4）", "BPOD 身体框", "暂停 / 恢复", "全部重置", "真实无敌（免伤）" };
+            for (int i = 0; i < ctrlKeys.Length; i++)
+            {
+                int top = 702 + i * 22;
+                DrawTextAt(hdc, ctrlKeys[i], 880, top, 174, 22, _fontLegendKey, ColAccent, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                DrawTextAt(hdc, ctrlActs[i], 1060, top, 190, 22, _fontLegend, ColText, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            }
+            DrawTextAt(hdc, "只显示在游戏前台 · Alt+Tab 自动隐藏", 880, 838, 368, 24, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+            // ---------- 页脚 ----------
+            DrawTextAt(hdc, status, 68, 884, 760, 26, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "v0.8-beta", 1040, 884, 232, 26, _fontSmall, ColFaint, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
 
             if (memDc != IntPtr.Zero && bmp != IntPtr.Zero)
             {
@@ -658,23 +807,77 @@ namespace BMWShapeBridge
             ReleaseDC(hWnd, screenDc);
             ValidateRect(hWnd, IntPtr.Zero);
         }
+        private static Color ARGB(int rgb, int alpha)
+        {
+            return Color.FromArgb(alpha & 0xFF, rgb & 0xFF, (rgb >> 8) & 0xFF, (rgb >> 16) & 0xFF);
+        }
+
+        private static void DrawMenuBackdrop(Graphics g, int pw, int ph)
+        {
+            if (_menuBg != null)
+            {
+                g.DrawImage(_menuBg, new Rectangle(0, 0, pw, ph));
+            }
+            else
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, pw), Math.Max(1, ph)),
+                    Color.FromArgb(255, 24, 38, 32), Color.FromArgb(255, 6, 11, 10), 90f))
+                    g.FillRectangle(bg, 0, 0, pw, ph);
+            }
+        }
+
+        private static GraphicsPath RoundPath(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = radius * 2f;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            p.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            p.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static void FillRounded(Graphics g, RectangleF r, float radius, Color color)
+        {
+            using (GraphicsPath p = RoundPath(r, radius))
+            using (SolidBrush b = new SolidBrush(color))
+                g.FillPath(b, p);
+        }
+
+        private static void DrawGlassPanel(Graphics g, int x, int y, int w, int h)
+        {
+            // v1.12.7：整张卡片不画包边/描边，只靠半透明墨色与背景分层（用户明确要求去包边）。
+            using (GraphicsPath shadow = RoundPath(new RectangleF(x, y + 5, w, h), 14f))
+            using (SolidBrush sb = new SolidBrush(Color.FromArgb(38, 0, 4, 3)))
+                g.FillPath(sb, shadow);
+            using (GraphicsPath p = RoundPath(new RectangleF(x, y, w, h), 14f))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(x, y, w, h),
+                    Color.FromArgb(200, 19, 29, 26), Color.FromArgb(206, 8, 15, 13), 90f))
+                    g.FillPath(bg, p);
+            }
+        }
+
+        private static void DrawInputFrame(Graphics g, int x, int y, int w, int h)
+        {
+            using (GraphicsPath p = RoundPath(new RectangleF(x, y, w, h), 8f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(238, 6, 13, 11))) g.FillPath(b, p);
+            }
+        }
 
         private static void DrawCard(IntPtr hdc, int x, int y, int w, int h)
         {
-            IntPtr oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
-            IntPtr oldBrush = SelectObject(hdc, _brushCard);
-            RoundRect(hdc, x, y, x + w, y + h, 18, 18);
-            SelectObject(hdc, oldBrush);
-            SelectObject(hdc, oldPen);
+            // 旧版 GDI 卡片的兼容入口；新版 Paint 用 DrawGlassPanel(GDI+)。
+            using (Graphics g = Graphics.FromHdc(hdc)) DrawGlassPanel(g, x, y, w, h);
         }
 
         private static void DrawField(IntPtr hdc, int x, int y, int w, int h)
         {
-            IntPtr oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
-            IntPtr oldBrush = SelectObject(hdc, _brushBorder);
-            RoundRect(hdc, x, y, x + w, y + h, 8, 8);
-            SelectObject(hdc, oldBrush);
-            SelectObject(hdc, oldPen);
+            using (Graphics g = Graphics.FromHdc(hdc)) DrawInputFrame(g, x, y, w, h);
         }
 
         private static void FillRectColor(IntPtr hdc, int x, int y, int w, int h, IntPtr brush)
@@ -702,35 +905,76 @@ namespace BMWShapeBridge
             int id = (int)dis.CtlID;
             bool pressed = (dis.itemState & ODS_SELECTED) != 0;
             bool on = false;
-            if (id == 113 || id == 114)
+            lock (Sync)
             {
-                lock (Sync) { on = id == 113 ? _curFocusLock : _curInvincible; }
+                if (id == 113) on = _curFocusLock;
+                else if (id == 114) on = _curInvincible;
+                else if (id == 115) on = _curPoise;
+                else if (id == 130) on = _curModEnabled;
+                else if (id == 131) on = _curShowWarn;
+                else if (id == 132) on = _curShowDmg;
+                else if (id == 133) on = _curShowBpod;
             }
-            int bg;
-            if (id == 103 || id == 106 || id == 117 || id == 121 || id == 123)
-                bg = pressed ? ColAccentDark : ColAccent;
-            else if (id == 113 || id == 114)
-                bg = on ? (pressed ? ColAccentDark : ColAccent) : (pressed ? ColSecondaryDark : ColSecondary);
+            bool primary = (id == 103 || id == 106 || id == 117 || id == 121 || id == 123);
+            bool toggle = ((id >= 113 && id <= 115) || (id >= 130 && id <= 133));
+            bool close = (id == 112);
+            int w = dis.rcItem.Right - dis.rcItem.Left;
+            int h = dis.rcItem.Bottom - dis.rcItem.Top;
+            RectangleF rr = new RectangleF(dis.rcItem.Left, dis.rcItem.Top, w, h);
+            Color top, bottom;
+            int fg;
+            if (close)
+            {
+                top = Color.FromArgb(255, 19, 31, 26);
+                bottom = Color.FromArgb(255, 10, 18, 15);
+                fg = ColMuted;
+            }
+            else if (primary)
+            {
+                // 不用亮金/亮色按钮：青墨底、骨白字、发丝浅边，只靠明度和留白分级。
+                top = pressed ? Color.FromArgb(255, 30, 48, 41) : Color.FromArgb(255, 45, 66, 57);
+                bottom = pressed ? Color.FromArgb(255, 20, 34, 28) : Color.FromArgb(255, 31, 50, 42);
+                fg = ColText;
+            }
+            else if (toggle && on)
+            {
+                top = pressed ? Color.FromArgb(255, 116, 139, 125) : Color.FromArgb(255, 143, 166, 151);
+                bottom = pressed ? Color.FromArgb(255, 78, 101, 88) : Color.FromArgb(255, 103, 128, 113);
+                fg = ColOnText;
+            }
             else
-                bg = pressed ? ColSecondaryDark : ColSecondary;
+            {
+                top = pressed ? Color.FromArgb(255, 15, 26, 22) : Color.FromArgb(255, 29, 43, 37);
+                bottom = pressed ? Color.FromArgb(255, 10, 18, 15) : Color.FromArgb(255, 17, 28, 24);
+                fg = ColText;
+            }
 
-            IntPtr cardBrush = (id == 112) ? _brushBg : _brushCard;
-            FillRect(dis.hDC, ref dis.rcItem, cardBrush);
-
-            IntPtr brush = CreateSolidBrush(bg);
-            IntPtr oldPen = SelectObject(dis.hDC, GetStockObject(NULL_PEN));
-            IntPtr oldBrush = SelectObject(dis.hDC, brush);
-            int radius = (id == 112) ? 6 : 9;
-            RoundRect(dis.hDC, dis.rcItem.Left, dis.rcItem.Top, dis.rcItem.Right, dis.rcItem.Bottom, radius, radius);
-            SelectObject(dis.hDC, oldBrush);
-            SelectObject(dis.hDC, oldPen);
-            DeleteObject(brush);
+            using (Graphics g = Graphics.FromHdc(dis.hDC))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                // v1.12.7：全边框撤掉，只用纯色块/明度区分；关闭键是干净的实心方形（直角，无描边）。
+                if (close)
+                {
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 24, 37, 31)))
+                        g.FillRectangle(b, 0, 0, w, h);
+                }
+                else
+                {
+                    // Child HDC is its own surface: erase with an opaque card-like tint first.
+                    using (SolidBrush baseBrush = new SolidBrush(Color.FromArgb(255, 10, 18, 15)))
+                        g.FillRectangle(baseBrush, 0, 0, w, h);
+                    using (GraphicsPath path = RoundPath(rr, 9f))
+                    using (LinearGradientBrush bg = new LinearGradientBrush(rr, top, bottom, 90f))
+                        g.FillPath(bg, path);
+                }
+            }
 
             StringBuilder sb = new StringBuilder(64);
             GetWindowTextW(dis.hwndItem, sb, sb.Capacity);
-            IntPtr font = (id == 112) ? _fontClose : _fontButton;
-            DrawTextAt(dis.hDC, sb.ToString(), dis.rcItem.Left, dis.rcItem.Top, dis.rcItem.Right - dis.rcItem.Left, dis.rcItem.Bottom - dis.rcItem.Top,
-                font, ColText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            IntPtr font = close ? _fontClose : _fontButton;
+            DrawTextAt(dis.hDC, sb.ToString(), dis.rcItem.Left, dis.rcItem.Top + (pressed ? 1 : 0), w, h,
+                font, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -777,6 +1021,7 @@ namespace BMWShapeBridge
         private const uint DT_VCENTER = 0x0004;
         private const uint DT_SINGLELINE = 0x0020;
         private const uint DT_LEFT = 0x0000;
+        private const uint DT_RIGHT = 0x0002;
         private const uint DT_NOPREFIX = 0x0800;
         private const uint DCX_CACHE = 0x00000002;
         private const uint DCX_CLIPCHILDREN = 0x00000008;

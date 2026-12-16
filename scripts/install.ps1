@@ -53,7 +53,7 @@ if (-not (Test-Path (Join-Path $win64 'version.dll'))) {
     Write-Warning 'version.dll is not present in Win64. CSharpLoader may not load until its injector is installed.'
 }
 
-$files = @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'main.lua', 'sfx_on.wav', 'sfx_off.wav')
+$files = @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'main.lua', 'sfx_on.wav', 'sfx_off.wav', 'menu_bg.jpg')
 foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $dist $f))) { throw "Missing dist\$f. Build the release or extract the release archive first." }
 }
@@ -73,7 +73,7 @@ if ($DryRun) {
 
 New-Item -ItemType Directory -Force -Path $modDir | Out-Null
 New-Item -ItemType Directory -Force -Path $luaDir | Out-Null
-foreach ($f in @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'sfx_on.wav', 'sfx_off.wav')) {
+foreach ($f in @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'sfx_on.wav', 'sfx_off.wav', 'menu_bg.jpg')) {
     $dst = Join-Path $modDir $f
     if (Test-Path $dst) { Copy-Item -LiteralPath $dst -Destination ($dst + '.bak_' + $stamp) -Force }
     Copy-Item -LiteralPath (Join-Path $dist $f) -Destination $dst -Force
