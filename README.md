@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-**下载：** [点击下载 BMWHitbox-v0.8-beta.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.8-beta/BMWHitbox-v0.8-beta.zip)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下载 GitHub 的 `Source code` 压缩包。
+**下载：** [点击下载 BMWHitbox-v0.8-beta.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.8-beta/BMWHitbox-v0.8-beta.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下载 GitHub 的 `Source code` 压缩包。
 
 1. 完全退出游戏。
 2. 解压 `BMWHitbox-v0.8-beta.zip`。
