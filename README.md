@@ -1,15 +1,15 @@
 # BMWHitbox
 
-**《黑神话：悟空》判定框可视化 Mod · v0.8 测试版**
+**《黑神话：悟空》判定框可视化 Mod · v0.81**
 
 把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、真实无敌、霸体、识破/退寸、法术无冷却等测试工具。
 
 ## 下载与安装
 
-**下载：** [点击下载 BMWHitbox-v0.8-beta.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.8-beta/BMWHitbox-v0.8-beta.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下载 GitHub 的 `Source code` 压缩包。
+**下载：** [点击下载 BMWHitbox-v0.81.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.81/BMWHitbox-v0.81.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下载 GitHub 的 `Source code` 压缩包。
 
 1. 完全退出游戏。
-2. 解压 `BMWHitbox-v0.8-beta.zip`。
+2. 解压 `BMWHitbox-v0.81.zip`。
 3. 在解压后的目录打开 PowerShell，运行：
 
    ```powershell
@@ -20,7 +20,7 @@
 
 > 前提：已安装 UE4SS 和 CSharpLoader（见下方“运行要求”）。脚本会自动查找游戏目录；找不到时加 `-GameDir "你的游戏安装目录"`。可先加 `-DryRun` 只查看安装位置。脚本会备份被覆盖的旧文件。
 >
-> 这是测试版，仅供学习、单机测试与个人调试使用。请先备份存档；游戏更新后可能失效或闪退。
+> 仅供学习、单机测试与个人调试使用。请先备份存档；游戏更新后可能失效或闪退。
 
 ---
 
@@ -59,7 +59,7 @@
 - Windows 10/11 x64（Steam 版《黑神话：悟空》）
 - 已安装 **UE4SS**（Lua 脚本 Mod 加载器）
 - 已安装 **CSharpLoader**（C# Mod 加载器）
-- 本测试版使用与当前工作机相同的加载器和游戏构建；其它游戏版本/加载器版本未验证
+- 本版本使用与当前工作机相同的加载器和游戏构建；其它游戏版本/加载器版本未验证
 
 本项目**不包含** UE4SS、CSharpLoader、游戏本体或其资源文件。请从它们各自的官方项目安装：
 
@@ -194,7 +194,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ### 常见问题
 
-- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.8-beta` 和 `HOOKS ON`。
+- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.81` 和 `HOOKS ON`。
 - **某一招没有闪身判定框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
 - **只有攻击判定框没有闪身判定框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
 - **某个下砸/踩脚没有闪身判定框**：部分 warning 的判定形状只有 `PD_` socket，这类 warning 已按判定形状处理。若仍有缺框，开启精确窗口监测后反馈日志。
@@ -230,7 +230,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ## 已知限制
 
-- 这是 **v0.8 测试版**，仅供学习、单机测试与个人调试；请先备份存档。
+- 这是 **v0.81**，仅供学习、单机测试与个人调试；请先备份存档。
 - `↑` 识破/退寸为测试功能：成功时化解伤害、HP 不变；未成功时会按游戏伤害真实扣血，当前版本不会回补。请在可接受风险下使用。
 - `↓` 法术无冷却只清零技能剩余冷却，不减少蓝耗、气力、棍势消耗，也不改变动作时长。
 - 游戏更新后反射字段、类名或资产结构可能变化，本 Mod 可能失效或崩溃；这类问题需要重新适配。
@@ -250,7 +250,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ## 反馈问题时请附上
 
-- 版本号（应看到 `init v0.8-beta`）。
+- 版本号（应看到 `init v0.81`）。
 - 发生了哪些招式/阶段，闪身判定框还是攻击判定框缺失。
 - 新功能（无敌/霸体/方向键开关）的问题请说明对应热键和是否已打开。
 - `bridge.log` 相关时间段（可附完整文件）以及 `events.tsv.lua.log`。

@@ -29,17 +29,20 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.8-beta"; } }
+        public string Version { get { return "0.81"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
         private const int BULLET_SEGMENTS = 8;
         private const int CYLINDER_SEGMENTS = 16;
-        // v1.1：每帧最多允许多少条线（一条线 = 一个 Binding）
-        private const int MAX_BINDINGS = 600;
+        // v1.1：每帧最多允许多少条线（一条线 = 一个 Binding）。
+        // v1.12.8：黄眉实测同时存在 BANS 预警、下砸多球 sweep、常驻电裂缝和弹体，
+        // 600 条时会先淘汰黄框。控件池硬上限 6000 ÷ 4 层 = 1500 条。
+        private const int MAX_BINDINGS = 1500;
         // v1.8.6：一次 warning/sweep Notify 最多读取多少条 shape；warning 优先。
+        // v1.12.8：黄眉 Atk_13 实测 total=9，原来的 8 会静默漏掉第 9 个下砸球。
         private const int MAX_WARN_SHAPES_PER_NOTIFY = 16;
-        private const int MAX_SWEEP_SHAPES_PER_NOTIFY = 8;
+        private const int MAX_SWEEP_SHAPES_PER_NOTIFY = 16;
         // v1.1：投射物/激光这类“永不超时”的框，最多活 20 秒（防止 actor 复用导致常驻）
         private const int NEVER_LIFETIME_MS = 20000;
         // 瞬间伤害没有持续判定：20ms 点亮 + 120ms 衰减后立即消失。
@@ -247,6 +250,7 @@ namespace BMWShapeBridge
         private static bool _idleStallLogged;
         private static int _warnEvicted;
         private static int _warnDropped;
+        private static int _peakBindingCount;
         private static int _widgetFailCount;
         private static int _socketFallbackCount;
         private static int _boneFallbackCount;
@@ -359,7 +363,7 @@ namespace BMWShapeBridge
         private static bool _poiseFailLogged;
         private static int _lastPoiseApply;
         private static int _lastPoiseLog;
-        // ---- v1.12.4/v1.12.5：↓ 法术无冷却 = 每帧清零技能剩余CD（CancelSkillCD(33) 已废弃）----
+        // ---- v1.12.0：↓ 法术无冷却 = 游戏原生 EBGUSimpleState.CancelSkillCD(33) ----
         private static bool _spellNoCdEnabled;
         private static bool _spellNoCdChecked;
         private static bool _spellNoCdOwned;
@@ -899,7 +903,7 @@ namespace BMWShapeBridge
         }
 
         /// <summary>
-        /// v1.8.5：蓝/黄框显示时，预先分批创建 2400 个隐藏 UBorder（600 条线 × 4 层），
+        /// v1.8.5：蓝/黄框显示时，预先分批创建隐藏 UBorder（v1.12.8 为 6000 个 = 1500 条线 × 4 层），
         /// 把第一组 warning 在战斗线程临时创建 800+ 个控件的几十 ms 延迟移出战斗。
         /// </summary>
         private static void UpdatePrewarm()
@@ -1931,7 +1935,18 @@ namespace BMWShapeBridge
                             _projectileVisibilityDirty = true;
                         }
                     }
-                    else if (s.StartsWith("show_dmg=", StringComparison.Ordinal)) _showDamage = s.EndsWith("1", StringComparison.Ordinal);
+                    else if (s.StartsWith("show_dmg=", StringComparison.Ordinal))
+                    {
+                        bool v = s.EndsWith("1", StringComparison.Ordinal);
+                        if (v != _showDamage)
+                        {
+                            _showDamage = v;
+                            // 投射物若是黄框关闭时首次被扫描到，BuildProjectileShapes 会按
+                            // “不创建黄框”直接完成构建；之后只把开关设回 1 不会补回这些黄框。
+                            // 显示开关变化时重建在场投射物，使离场前重新开启也能立即恢复。
+                            _projectileVisibilityDirty = true;
+                        }
+                    }
                     else if (s.StartsWith("show_bpod=", StringComparison.Ordinal)) _showBpod = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("focus_lock=", StringComparison.Ordinal)) focusLock = s.EndsWith("1", StringComparison.Ordinal);
                     else if (s.StartsWith("invincible=", StringComparison.Ordinal)) invincible = s.EndsWith("1", StringComparison.Ordinal);
@@ -2401,7 +2416,7 @@ namespace BMWShapeBridge
                         rec.LaserWarnBind = null;
                         BuildProjectileShapes(rec);
                     }
-                    Log("PROJ REBUILD showWarn=" + (_showWarn ? 1 : 0));
+                    Log("PROJ REBUILD showWarn=" + (_showWarn ? 1 : 0) + " showDmg=" + (_showDamage ? 1 : 0));
                 }
             }
 
@@ -2424,7 +2439,7 @@ namespace BMWShapeBridge
             if (now - _lastStatMs > 5000)
             {
                 _lastStatMs = now;
-                Log("STAT bindings=" + Bindings.Count + " projectiles=" + Projectiles.Count +
+                Log("STAT bindings=" + Bindings.Count + " peak=" + _peakBindingCount + " projectiles=" + Projectiles.Count +
                     " widgets=" + HitboxWidgetFactory.LiveCount + " created=" + HitboxWidgetFactory.CreatedCount +
                     " pool=" + HitboxWidgetFactory.FreeCount + " ticks=" + _updateTicks +
                     " anim=" + _animScale.ToString("F2", CultureInfo.InvariantCulture) +
@@ -3390,6 +3405,28 @@ namespace BMWShapeBridge
             catch (Exception e) { Log("MISS DIAG ERR " + e.GetType().Name + ": " + e.Message); }
         }
 
+        // v1.12.8：黄眉实机日志（monitor.on）确认 Root 大球不能一律当触发器跳过。
+        //   - 75xiao / 45xiao1（吼叫投技）：真正命中链给的是 Root r=99999 的 sweep，
+        //     附带 38009999（before/after 条件效果）；玩家确实被命中，却原来被这里吞掉。
+        //   - Ct_02（金身吼叫）：真正命中是 Root r=6000、effects=38002101 的 sweep；
+        //     同招 r=99999 的大球没有该命中效果，仍按原规则跳过，避免把辅助球画出来。
+        // 只放行黄眉这两个已由实机日志确认的家族；其它 Boss 的 Root 大球策略不变。
+        private static bool IsYellowbrowRootAttackSweep(string key, float radius)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            const string prefix = "AM_LYS_HuangMei_03_";
+            int start = key.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+            if (start < 0) return false;
+            int nameStart = start + prefix.Length;
+            int dot = key.IndexOf('.', nameStart);
+            string montage = dot > nameStart ? key.Substring(nameStart, dot - nameStart)
+                                             : key.Substring(nameStart);
+            if (montage.IndexOf("xiao", StringComparison.OrdinalIgnoreCase) >= 0)
+                return radius >= 90000f;
+            return string.Equals(montage, "Ct_02", StringComparison.OrdinalIgnoreCase)
+                && radius >= 3000f && radius <= 6000f;
+        }
+
         private static void AddShape(string key, float radius, string socket, bool capsule, FVector scale,
                                       FVector shapeRot, FVector fixedOffset,
                                       USkeletalMeshComponent shapeMesh, USkeletalMeshComponent ownerMesh,
@@ -3418,7 +3455,7 @@ namespace BMWShapeBridge
                 // 幽魂等怪在 JieZhan/接战 montage 里用 Root 上 r=4000/10000 的 sweep 做触发器；
                 // 它不是攻击判定。别把它画成满屏黄十字（仅过滤非 warning，蓝框预警不动）。
                 if (!string.IsNullOrEmpty(socket) && socket.Equals("Root", StringComparison.OrdinalIgnoreCase)
-                    && radius >= 3000f)
+                    && radius >= 3000f && !IsYellowbrowRootAttackSweep(key, radius))
                 {
                     if (_shapeSkipLogged < 40)
                     {
@@ -3787,12 +3824,21 @@ namespace BMWShapeBridge
             AddLinePair(key, a, b, world, warning, dur, thick, null, default(FName), default(FVector), default(FVector), null, false, never);
         }
 
+        // 黄眉电裂缝：MF_LYS_HuangMei_03_B1305。它是持续到 actor 失效的独立地面攻击场，
+        // 不提供闪身（dodgeWarn=0），只应按黄框留在屏幕上。它比随后出现的预警早得多，
+        // 若按“最旧黄框”淘汰，会在裂缝本体仍存在时把它的线全删掉。
+        private static bool IsProtectedGroundCrackBinding(Binding b)
+        {
+            return b != null && !string.IsNullOrEmpty(b.Key)
+                && b.Key.IndexOf("MF_LYS_HuangMei_03_B1305_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static bool TryEvictOneDamageBinding()
         {
             for (int i = 0; i < Bindings.Count; i++)
             {
                 Binding b = Bindings[i];
-                if (b == null || b.Warning) continue;
+                if (b == null || b.Warning || IsProtectedGroundCrackBinding(b)) continue;
                 RemoveAt(i);
                 return true;
             }
@@ -3935,6 +3981,7 @@ namespace BMWShapeBridge
             }
             Bindings.Add(b);
             _bindingCount = Bindings.Count;
+            if (_bindingCount > _peakBindingCount) _peakBindingCount = _bindingCount;
             _wantUpdates = true;
         }
 
@@ -4853,6 +4900,17 @@ namespace BMWShapeBridge
                 || name.IndexOf("BP_GYCY_BaiYi_03_Bullet_07_C_", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        // v1.12.8：黄眉金身状态场。实机 monitor 日志里它在 Ct_02 命中之后才出现
+        // （04:07:26.557 命中 sweep → 27.017 才建 JinShen，27.022 建了 48 条黄线），
+        // 存活到 41.728，正好等于“金身后持续十几秒的大黄框”。它是金身 aura（warn=True
+        // 但 dodgeWarn=False、dmgEffect=-1），既不是可闪 warning，也不是攻击/识破判定；
+        // 本 Mod 只画闪身与攻击判定，所以整颗 r=1500 的 JinShen 场不创建任何线。
+        private static bool IsKnownStateOnlyMagicField(string name)
+        {
+            return !string.IsNullOrEmpty(name)
+                && name.IndexOf("MF_LYS_HuangMei_03_JinShen_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         // 只对已经确认属于“中心 50³ + 外圈扩散波”的几个 actor 使用 CheckComp 世界缩放。
         // 其它 type=5 custom check（黄风大圣 Bullet_06、二郎神 laser、石猿 iceblast 等）
         // 的 local bounds 本来就有各自含义，不能套用这套缩放，否则会凭空出现大方框。
@@ -4952,6 +5010,16 @@ namespace BMWShapeBridge
                 rec.Built = true;
                 return;
             }
+            if (IsKnownStateOnlyMagicField(rec.Name))
+            {
+                if (_markerSkipLogged < 40)
+                {
+                    _markerSkipLogged++;
+                    Log("SKIP state-only field " + ShortName(rec.Name));
+                }
+                rec.Built = true;
+                return;
+            }
 
             BUS_ProjectileConfigInfoComp cfg = null;
             try { cfg = p.ProjectileConfigInfoComp; } catch { }
@@ -5031,9 +5099,11 @@ namespace BMWShapeBridge
             // v1.8.4：可闪身子弹的 warning 几何与伤害体完全重合时（atk0601/0602 等
             // extend=0、offset=0），原先会先画蓝 warning、再画黄 damage，黄色叠在上面把蓝框盖住。
             // 两框完全重合时只保留蓝框；若蓝框显示关着，则仍保留黄 damage（黄框模式仍可用）。
+            // v1.12.8：不可闪的 warning（dodgeWarn=False）第一遍已经按黄框绘制；若几何重合
+            // 还执行 damage 第二遍，会把同一黄框画两次（黄眉裂缝 24→12 条，金身 48→24 条）。
             bool sameAsDamage = Math.Abs(extend) < 0.01f &&
                 Math.Abs(warnOffset.mX) < 0.01f && Math.Abs(warnOffset.mY) < 0.01f && Math.Abs(warnOffset.mZ) < 0.01f;
-            bool skipDuplicateDamage = _showWarn && warning && dodgeWarning && sameAsDamage;
+            bool skipDuplicateDamage = warning && sameAsDamage && (!dodgeWarning || _showWarn);
 
             if (laser)
             {
@@ -7078,8 +7148,7 @@ namespace BMWShapeBridge
         /// <summary>
         /// 仅在 UMG 上画一个 0.2s（_animMs 按全局倍速走）的黄色立方体线框，中心就是
         /// AActor.GetActorLocation()（不是相机/屏幕坐标）。用 alwaysShow=true 绕过 show_dmg=0 隐藏。
-        /// 这不是游戏碰撞体，只做视觉提示；真正受击由 FireGpHit 发出的原生受击事件完成
-        /// （优先 Evt_TriggerNormalDamageEvent，回退直接调用 BUS_BeAttackedComp.OnHandleNormalDamageEffect）。
+        /// 这不是游戏碰撞体，只做视觉提示；真正受击由 FireGpHit 的 TriggerEffectToTarget 完成。
         /// </summary>
         private static void DrawGpSelfHitBox(ABGUCharacter p)
         {

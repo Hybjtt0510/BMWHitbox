@@ -43,8 +43,8 @@ namespace BMWHitboxUIPrototype
 
         /// <summary>控件总数硬上限。超过后不再新建，宁可少画。</summary>
         public static int WidgetLimit = 6000;
-        /// <summary>预创建 600 条线 × 4 层的控件池，覆盖 MAX_BINDINGS，避免第一组 warning 在战斗中临时建 800+ UMG。</summary>
-        public const int PrewarmTarget = 2400;
+        /// <summary>预创建 1500 条线 × 4 层的控件池，覆盖 v1.12.8 的 MAX_BINDINGS，避免黄眉密集预警/下砸时在战斗中临时建 UMG。</summary>
+        public const int PrewarmTarget = 6000;
 
         public static bool SameWorld(UWorld a, UWorld b)
         {

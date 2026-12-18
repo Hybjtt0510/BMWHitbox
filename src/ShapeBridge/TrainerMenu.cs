@@ -24,6 +24,7 @@ namespace BMWShapeBridge
         private static IntPtr _hwnd;
         private static IntPtr _gameHwnd;
         private static WndProcDelegate _wndProc;
+        private static bool _cloakUnsupported;
 
         private static readonly object Sync = new object();
         private static float _curFocus = float.NaN;
@@ -292,6 +293,11 @@ namespace BMWShapeBridge
                 SetTimer(hwnd, new UIntPtr(1), 200, IntPtr.Zero);
                 UpdateGameWindow();
                 ShowWindow(hwnd, SW_HIDE);
+                // First GDI+ paint (JPG decode/font raster) is the slow one. Warm it at
+                // startup while hidden so the first real F9 only has to present a ready frame.
+                long warmStart = Environment.TickCount;
+                Paint(hwnd);
+                Log("MENU surface warmed ms=" + (Environment.TickCount - warmStart));
                 Log("MENU window ready (F9)");
 
                 MSG msg;
@@ -412,13 +418,40 @@ namespace BMWShapeBridge
                 Log("MENU ignored: game is not foreground");
                 return;
             }
+            bool cloaked = SetMenuCloaked(true);
             ShowWindow(_hwnd, SW_SHOWNORMAL);
             SetWindowPos(_hwnd, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             SetForegroundWindow(_hwnd);
             _visible = true;
             _readoutReady = false;
             UpdateReadout();
+            if (cloaked)
+            {
+                // A top-level HWND and each child HWND are separate paint surfaces.
+                // Showing first exposed the owner-drawn buttons while the parent backdrop
+                // and the remaining controls were still white/unpainted. Keep the whole
+                // menu cloaked by DWM, finish parent + all children synchronously, then
+                // reveal the composed frame in one step.
+                RedrawWindow(_hwnd, IntPtr.Zero, IntPtr.Zero,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+                SetMenuCloaked(false);
+            }
             Log("MENU shown");
+        }
+
+        private static bool SetMenuCloaked(bool cloaked)
+        {
+            if (_cloakUnsupported || _hwnd == IntPtr.Zero) return false;
+            try
+            {
+                int value = cloaked ? 1 : 0;
+                int hr = DwmSetWindowAttribute(_hwnd, DWMWA_CLOAK, ref value, sizeof(int));
+                if (hr == 0) return cloaked;
+            }
+            catch { }
+            _cloakUnsupported = true;
+            Log("MENU DWM cloak unavailable, using warm-painted first frame");
+            return false;
         }
 
         private static void HideMenu(bool restoreGame)
@@ -795,7 +828,7 @@ namespace BMWShapeBridge
 
             // ---------- 页脚 ----------
             DrawTextAt(hdc, status, 68, 884, 760, 26, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "v0.8-beta", 1040, 884, 232, 26, _fontSmall, ColFaint, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "v0.81", 1040, 884, 232, 26, _fontSmall, ColFaint, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
 
             if (memDc != IntPtr.Zero && bmp != IntPtr.Zero)
             {
@@ -998,6 +1031,10 @@ namespace BMWShapeBridge
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const int DWMWA_CLOAK = 13;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_ALLCHILDREN = 0x0080;
+        private const uint RDW_UPDATENOW = 0x0100;
         private const uint WM_SETFONT = 0x0030;
         private const uint WM_SETTEXT = 0x000C;
         private const uint WM_COMMAND = 0x0111;
@@ -1148,6 +1185,10 @@ namespace BMWShapeBridge
         private static extern bool ValidateRect(IntPtr hWnd, IntPtr rect);
         [DllImport("user32.dll")]
         private static extern bool InvalidateRect(IntPtr hWnd, IntPtr rect, bool erase);
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr rect, IntPtr region, uint flags);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("user32.dll")]
         private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")]

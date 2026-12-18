@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.8-beta**（测试版 0.8；内部迭代号为 1.12.7）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.81**（内部迭代号为 1.12.8）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -109,9 +109,9 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ### 3.3 UMG/绑定
 
-- 只在游戏线程创建 UMG；不要在战斗已开始的首帧一次创建成百上千控件。当前通过预先创建 2400 个隐藏控件池、约 8 个/帧来移除首帧卡顿。
+- 只在游戏线程创建 UMG；不要在战斗已开始的首帧一次创建成百上千控件。当前通过预先创建 6000 个隐藏控件池（1500 条线 × 4 层）、约 8 个/帧来移除首帧卡顿。
 - 控件池必须有归还路径；`WIDGET FAIL`/`WARN LIMIT` 的日志路径不能删除。
-- `MAX_BINDINGS=600`，蓝 warning 满容量时淘汰黄 damage；黄线不能占满容量把蓝线静默挤掉。超过单 Notify shape 上限要打 `WARN SHAPE TRUNC`/`SWEEP SHAPE TRUNC`。
+- `MAX_BINDINGS=1500`，蓝 warning 满容量时淘汰黄 damage；黄线不能占满容量把蓝线静默挤掉。单 Notify 上限 `MAX_WARN_SHAPES_PER_NOTIFY=16`、`MAX_SWEEP_SHAPES_PER_NOTIFY=16`，超过要打 `WARN SHAPE TRUNC`/`SWEEP SHAPE TRUNC`。
 - UMG 画布来自 `GSE.GSUI.GSUI.UIMgr.FindUIPage(world, 2).MainCon`；缓存前要校验 world 和 canvas 仍有效。
 
 ### 3.4 原生 QPC 钩子（闪退/崩溃边界）
@@ -149,7 +149,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.8-beta`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+1. 看启动日志：`init v0.81`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -198,7 +198,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.8-beta` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.81` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -212,7 +212,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 精确闪身成功动作 `AM_Wukong_PreciseDodge_*` 不是窗口开启的判据；窗口以 `BUS_PreciseDodgeComp` 的倒计时为准。
 - SkillEffect 范围目前仅覆盖 `AnnularSector` / `Circle`；其它 `RangeType` 只记录 `SKILLRANGE unsupported`，不要凭 Boss 名 / EffectID 补几何。
 - v1.12.5 已实机验收 `↑` 识破/退寸与 `↓` 法术无冷却；失败时真实扣血且不回补是当前设计，不要恢复 HP 回补/限幅。
-- F9 新布局（v1.12.6/v1.12.7）主要以离线预览验证；游戏内 F9 的重新打开、拖动、按钮和背景加载仍以实机反馈为准；背景缺失回退纯色。
+- F9 首开残帧已修（v1.12.8 用户确认）：显示前用 DWM cloak 整窗暂隐，显示/刷新读数后用 `RedrawWindow(RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN)` 同步绘制父子控件，再解除 cloak；菜单线程启动时预热一次 GDI+。不要简化回只 `ShowWindow`。
+- v1.12.8 黄眉显示修复：容量 1500 / 预热 6000 / sweep 上限 16；`MF_LYS_HuangMei_03_B1305` 电裂缝不被蓝预警淘汰且去重；`75xiao/45xiao1` 的 Root r99999 与 `Ct_02` r6000 定向放行；`JinShen` 金身状态场不画。不要用全局取消 Root 过滤或淘汰规则来替代。
 - v1.11.0 的 `ImmueStiff(17)` 霸体和 F9 的 Esc 关闭保留；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
