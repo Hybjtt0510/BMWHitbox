@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.81"; } }
+        public string Version { get { return "0.82"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -346,6 +346,18 @@ namespace BMWShapeBridge
         private static int _smLastPoll;
         private static int _smLogBudget = 400;
         private static readonly Dictionary<int, string> _smSeen = new Dictionary<int, string>();
+        // ---- v1.12.12：基础攻击编辑前的原始 AtkBase 快照，仅供“恢复正常攻击力”交还游戏重算 ----
+        private static bool _baseAtkEditActive;
+        private static float _baseAtkEditOriginal = float.NaN;
+        private static long _baseAtkEditOwnerAddr;
+        private static bool _atkRestoreSeen;
+        private static int _atkRestoreSeq;
+        private static bool _atkRestorePending;
+        // ---- v1.12.14：当前血量目标预设；F9应用保存，Num* 一键一次性设为该目标 ----
+        private static float _hpPreset = 200f;
+        private static bool _hpPresetApplySeen;
+        private static int _hpPresetApplySeq;
+        private static bool _hpPresetApplyPending;
         // ---- v1.7.2 无敌（伤害减免 100%）与菜单读值 ----
         private static bool _invincible;
         private static bool _invincibleRestore;
@@ -535,6 +547,7 @@ namespace BMWShapeBridge
                 Log("init v" + Version);
                 Log("FLAGS diag=" + (_diagEnabled ? 1 : 0) + " perf=" + (_perfEnabled ? 1 : 0));
                 try { LoadFocusPreset(); } catch { }
+                try { LoadHpPreset(); } catch { }
                 try
                 {
                     _monitorEnabled = File.Exists(Path.Combine(_dir, "monitor.on"));
@@ -1390,6 +1403,36 @@ namespace BMWShapeBridge
             }
         }
 
+        private static void LoadHpPreset()
+        {
+            try
+            {
+                string path = Path.Combine(_dir, "hp_preset.txt");
+                if (!File.Exists(path)) return;
+                float v;
+                if (float.TryParse(File.ReadAllText(path).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) &&
+                    !float.IsNaN(v) && !float.IsInfinity(v) && v >= 1f)
+                {
+                    _hpPreset = v;
+                    Log("HP preset loaded=" + v.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+            }
+            catch { }
+        }
+
+        private static void SaveHpPreset()
+        {
+            try
+            {
+                string path = Path.Combine(_dir, "hp_preset.txt");
+                File.WriteAllText(path, _hpPreset.ToString("0.######", CultureInfo.InvariantCulture), new UTF8Encoding(false));
+            }
+            catch (Exception e)
+            {
+                Log("HP preset save fail " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
         /// <summary>v1.8.9：F9 保存目标，Num6 只做一次当前棍势写入；不锁。</summary>
         private static void ApplyFocusPresetIfPending()
         {
@@ -1897,6 +1940,8 @@ namespace BMWShapeBridge
                 string[] lines = txt.Split('\n');
                 int sfxSeq = -1;
                 int focusApplySeq = -1;
+                int atkRestoreSeq = -1;
+                int hpPresetSeq = -1;
                 string sfxKind = null;
                 bool focusLock = _focusLock;
                 bool invincible = _invincible;
@@ -1991,6 +2036,16 @@ namespace BMWShapeBridge
                     {
                         int v;
                         if (int.TryParse(s.Substring(16), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) focusApplySeq = v;
+                    }
+                    else if (s.StartsWith("atk_restore_seq=", StringComparison.Ordinal))
+                    {
+                        int v;
+                        if (int.TryParse(s.Substring(16), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) atkRestoreSeq = v;
+                    }
+                    else if (s.StartsWith("hp_preset_seq=", StringComparison.Ordinal))
+                    {
+                        int v;
+                        if (int.TryParse(s.Substring(14), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) hpPresetSeq = v;
                     }
                 }
                 _modEnabled = modEnabled;
@@ -2125,6 +2180,40 @@ namespace BMWShapeBridge
                     {
                         // Lua 新一局/重启会把序号归零；只重置基准，不触发
                         _focusApplySeq = focusApplySeq;
+                    }
+                }
+                if (atkRestoreSeq >= 0)
+                {
+                    if (!_atkRestoreSeen)
+                    {
+                        _atkRestoreSeen = true;
+                        _atkRestoreSeq = atkRestoreSeq;
+                    }
+                    else if (atkRestoreSeq > _atkRestoreSeq)
+                    {
+                        _atkRestoreSeq = atkRestoreSeq;
+                        _atkRestorePending = true;
+                    }
+                    else if (atkRestoreSeq < _atkRestoreSeq)
+                    {
+                        _atkRestoreSeq = atkRestoreSeq;
+                    }
+                }
+                if (hpPresetSeq >= 0)
+                {
+                    if (!_hpPresetApplySeen)
+                    {
+                        _hpPresetApplySeen = true;
+                        _hpPresetApplySeq = hpPresetSeq;
+                    }
+                    else if (hpPresetSeq > _hpPresetApplySeq)
+                    {
+                        _hpPresetApplySeq = hpPresetSeq;
+                        _hpPresetApplyPending = true;
+                    }
+                    else if (hpPresetSeq < _hpPresetApplySeq)
+                    {
+                        _hpPresetApplySeq = hpPresetSeq;
                     }
                 }
             }
@@ -7197,8 +7286,102 @@ namespace BMWShapeBridge
             try { UGameplayStatics.SetGlobalTimeDilation(p, _globalSpeed); } catch { }
         }
 
+        /// <summary>
+        /// v1.12.13：发出游戏自己的属性刷新请求（PlayerState 的 Evt_AttrRefreshReq），
+        /// 让原生系统从角色存档/任务/天赋/装备/当前状态来源重算，不在Mod里逆算或回写快照。
+        /// 只用于“恢复正常攻击力”；其余玩法状态不主动恢复。
+        /// </summary>
+        private static bool RequestNativeAttrRefresh(ABGUCharacter p)
+        {
+            try
+            {
+                object ps = GetMember(p, "PlayerState");
+                if (ps == null) { Log("NATIVEREFRESH fail playerState=null"); return false; }
+                Type ecType = FindLoadedType("b1.BTF_EventCollectionCS");
+                if (ecType == null) { Log("NATIVEREFRESH fail type BTF_EventCollectionCS missing"); return false; }
+                object ec = null;
+                foreach (MethodInfo mi in ecType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    if (mi.Name != "Get") continue;
+                    ParameterInfo[] psx = mi.GetParameters();
+                    if (psx.Length == 1 && psx[0].ParameterType.IsInstanceOfType(ps))
+                    {
+                        ec = mi.Invoke(null, new object[] { ps });
+                        break;
+                    }
+                }
+                if (ec == null) { Log("NATIVEREFRESH fail eventCollection=null"); return false; }
+                FieldInfo fi = ecType.GetField("Evt_AttrRefreshReq", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                Delegate del = fi == null ? null : fi.GetValue(ec) as Delegate;
+                if (del == null) { Log("NATIVEREFRESH fail Evt_AttrRefreshReq delegate=null"); return false; }
+                Type reqType = FindLoadedType("CsB1.CSMsgAttrRefreshReq");
+                if (reqType == null) { Log("NATIVEREFRESH fail CSMsgAttrRefreshReq type missing"); return false; }
+                object req = Activator.CreateInstance(reqType);
+                MethodInfo invoke = del.GetType().GetMethod("Invoke");
+                if (invoke == null) { Log("NATIVEREFRESH fail delegate Invoke missing"); return false; }
+                invoke.Invoke(del, new object[] { req, null, null, true });
+                int listeners = 0;
+                try { listeners = del.GetInvocationList().Length; } catch { }
+                Log("NATIVEREFRESH sent Evt_AttrRefreshReq listeners=" + listeners + " state=" + SafeShortActorName(p));
+                return true;
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                Log("NATIVEREFRESH fail " + inner.GetType().Name + ": " + inner.Message);
+                return false;
+            }
+        }
+
         private static void ApplyMenuCommand()
         {
+            if (_atkRestorePending)
+            {
+                _atkRestorePending = false;
+                ABGUCharacter hp = FindFocusPlayer();
+                if (hp == null) Log("MENU restore normalAtk hotkey skipped reason=no-player");
+                else
+                {
+                    float hb = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.AtkBase);
+                    float hm = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.AtkMul);
+                    float ha = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.Atk);
+                    Log("MENU restore normalAtk hotkey source=NumDivide via=NativeAttrRefreshReq before[base=" +
+                        hb.ToString("0.###", CultureInfo.InvariantCulture) + " mul=" + hm.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " atk=" + ha.ToString("0.###", CultureInfo.InvariantCulture) + "]");
+                    bool hsent = RequestNativeAttrRefresh(hp);
+                    Log("MENU restore normalAtk hotkey result=" + (hsent ? "sent" : "failed") + " nativeRefresh=1");
+                    if (hsent)
+                    {
+                        _baseAtkEditActive = false;
+                        _baseAtkEditOriginal = float.NaN;
+                        _baseAtkEditOwnerAddr = 0;
+                    }
+                }
+            }
+            if (_hpPresetApplyPending)
+            {
+                _hpPresetApplyPending = false;
+                ABGUCharacter hp = FindFocusPlayer();
+                if (hp == null) Log("HP preset hotkey skipped reason=no-player");
+                else
+                {
+                    float maxHp = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.HpMax);
+                    if (maxHp <= 0f) Log("HP preset hotkey skipped reason=max<=0 max=" + maxHp.ToString("0.###", CultureInfo.InvariantCulture));
+                    else
+                    {
+                        float targetHp = _hpPreset;
+                        if (targetHp > maxHp) targetHp = maxHp;
+                        if (targetHp < 1f) targetHp = 1f;
+                        float beforeHp = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.Hp);
+                        BGUFunctionLibraryCS.BGUSetAttrValue(hp, EBGUAttrFloat.Hp, targetHp);
+                        float afterHp = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.Hp);
+                        Log("HP preset hotkey key=NumMultiply target=" + targetHp.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " before=" + beforeHp.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " max=" + maxHp.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " after=" + afterHp.ToString("0.###", CultureInfo.InvariantCulture) + " one-shot");
+                    }
+                }
+            }
             int kind;
             float value;
             if (!TrainerMenu.ConsumeCommand(out kind, out value)) return;
@@ -7219,8 +7402,77 @@ namespace BMWShapeBridge
                 }
                 else if (kind == 2)
                 {
-                    BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.Atk, value);
-                    Log("MENU set atk=" + value.ToString("F1", CultureInfo.InvariantCulture));
+                    // 面板攻击 Atk 是 AtkBase 与 AtkMul 的派生值；直接写 Atk 会被后续重算覆盖。
+                    // 只写基础攻击 AtkBase，让游戏按自身公式重算面板，不改攻击加成/伤害加成。
+                    float oldBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+                    float oldMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
+                    float oldAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
+                    float oldDmgAdd = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgAddition);
+                    long atkOwnerAddr = 0;
+                    try { atkOwnerAddr = p.GetAddress().ToInt64(); } catch { }
+                    if (!_baseAtkEditActive || (atkOwnerAddr != 0 && _baseAtkEditOwnerAddr != 0 && atkOwnerAddr != _baseAtkEditOwnerAddr))
+                    {
+                        _baseAtkEditOriginal = oldBase;
+                        _baseAtkEditOwnerAddr = atkOwnerAddr;
+                        _baseAtkEditActive = true;
+                    }
+                    BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.AtkBase, value);
+                    float newBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+                    float newMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
+                    float newAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
+                    float newDmgAdd = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgAddition);
+                    Log("MENU set baseAtk=" + value.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " before[base=" + oldBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " mul=" + oldMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " atk=" + oldAtk.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " dmgAdd=" + oldDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) +
+                        "] after[base=" + newBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " mul=" + newMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " atk=" + newAtk.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " dmgAdd=" + newDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) + "]");
+                }
+                else if (kind == 4)
+                {
+                    // v1.12.13：不再回写残缺的原始值快照，也不计算面板。
+                    // 触发游戏自身的 AttrRefreshReq，让原生属性系统按当前任务/天赋/武器/残血状态等来源重算。
+                    float curBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+                    float curMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
+                    float curAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
+                    Log("MENU restore normalAtk request source=NativeAttrRefreshReq before[base=" +
+                        curBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " mul=" + curMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " atk=" + curAtk.ToString("0.###", CultureInfo.InvariantCulture) + "]");
+                    bool sent = RequestNativeAttrRefresh(p);
+                    Log("MENU restore normalAtk result=" + (sent ? "sent" : "failed") + " nativeRefresh=1");
+                    if (sent)
+                    {
+                        _baseAtkEditActive = false;
+                        _baseAtkEditOriginal = float.NaN;
+                        _baseAtkEditOwnerAddr = 0;
+                    }
+                }
+                else if (kind == 3)
+                {
+                    // 只一次性设置当前血量：直接写 Hp；不锁、不改 HpMax，后续受伤/回血由游戏照常处理。
+                    float hpMax = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.HpMax);
+                    if (hpMax <= 0f)
+                    {
+                        Log("MENU set hp fail max=" + hpMax.ToString("0.###", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        if (value > hpMax) value = hpMax;
+                        if (value < 1f) value = 1f;
+                        float oldHp = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Hp);
+                        BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.Hp, value);
+                        float newHp = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Hp);
+                        _hpPreset = value;
+                        SaveHpPreset();
+                        Log("MENU set hp=" + value.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " before=" + oldHp.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " max=" + hpMax.ToString("0.###", CultureInfo.InvariantCulture) +
+                            " after=" + newHp.ToString("0.###", CultureInfo.InvariantCulture) + " one-shot preset saved");
+                    }
                 }
                 // 2026-12-16：F9 的“应用”也给出声音反馈；此前只有 Lua 热键开关有叮声，容易误判没生效。
                 PlaySfx(true);
@@ -7240,7 +7492,7 @@ namespace BMWShapeBridge
             ABGUCharacter p = FindFocusPlayer();
             if (p == null)
             {
-                TrainerMenu.SetCurrent(float.NaN, float.NaN, float.NaN, _focusLock, _invincible, _poiseEnabled,
+                TrainerMenu.SetCurrent(float.NaN, float.NaN, float.NaN, float.NaN, float.NaN, _focusLock, _invincible, _poiseEnabled,
                     _globalSpeed, _slowPreset, _fastPreset, _focusPreset,
                     _modEnabled, _showWarn, _showDamage, _showBpod);
                 return;
@@ -7249,8 +7501,10 @@ namespace BMWShapeBridge
             {
                 float f = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Pevalue);
                 float fm = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.PevalueMax);
-                float atk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
-                TrainerMenu.SetCurrent(f, fm, atk, _focusLock, _invincible, _poiseEnabled,
+                float atk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+                float hp = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Hp);
+                float hpMax = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.HpMax);
+                TrainerMenu.SetCurrent(f, fm, atk, hp, hpMax, _focusLock, _invincible, _poiseEnabled,
                     _globalSpeed, _slowPreset, _fastPreset, _focusPreset,
                     _modEnabled, _showWarn, _showDamage, _showBpod);
             }

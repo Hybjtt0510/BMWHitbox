@@ -1,10 +1,10 @@
 --[[
-BMWHitbox / BMWNativeObserver  v0.81
+BMWHitbox / BMWNativeObserver  v0.82
   ------------------------------------------------------------------
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
     2) 全局倍速（QPC speedhack，菜单/败阵/过场/UI 都走同一时钟）
-    3) 热键与菜单控制（速度、显示开关、棍势、无敌、霸体、方向键功能）
+    3) 热键与菜单控制（速度、显示开关、棍势、基础攻击、血量、无敌、霸体、方向键功能）
 
   热键（v1.7.2 小键盘；NumLock 必须开）：
     Ctrl+Num1          Mod 总开关（默认关）：开=注册判定 hook，关=注销 hook 不再检测
@@ -15,13 +15,15 @@ BMWHitbox / BMWNativeObserver  v0.81
     Num5               保持满棍势 开关（风灵“无限棍势”对应；C# 每 50ms 补满）
     Num6               一次性回到预设棍势（预设值由 F9 的“棍势 应用”保存）
     Num7               霸体（ImmueStiff 免疫硬直）开关
+    Num8               真实无敌（ImmueDamage，免伤）开关
     ↑ / ↓ / ← / →      箭头开关：↑识破+退寸必成功 / ↓法术无冷却 / ←翻滚必闪身 / →定身必瞬击
     Ctrl+Num5          快速预设切换（向风灵看齐，与 Num4 同功能）
     Num+ / Num-        全局加速 / 减速（每次 x2 / ÷2）
     Num.               复原：倍速回 1.0x（必需键，任何时候都有效）
+    Num/               恢复正常攻击力：让游戏自己重算攻击力（不恢复血量/棍势，不改倍速）
+    Num*               将当前血量一次性设为 F9“当前血量”最近保存的目标值（不锁、不改HpMax）
     Ctrl+Num.          全部重置（速度 + 角色 custom 清 1.0）
 F9                 呼出 C# 浮窗菜单（Esc 也可关闭；可手动输入棍势/攻击/速度，编辑 Num1/Ctrl+Num5 速度预设，切换满棍势/无敌/霸体）
-    Ctrl+Alt+F8        真实无敌（ImmueDamage，免伤）开关，故意放远
     Ctrl+Num3          BPOD/身体框开关（不常用）
     Ctrl+Num/          暂停 / 恢复（不常用）
 
@@ -191,10 +193,12 @@ local State = {
     invincible = false,       -- v1.10.0：真实免伤（C# 加 ImmueDamage；不再写 DmgDef）
     poise = false,            -- v1.10.0/v1.11.0：霸体（C# 用 ImmueStiff(17) 免疫硬直）
     judge_up = false,         -- v1.12.0：↑ 识破+退寸必成功（劈棍破棍式/戳棍退寸共用一键）
-    spell_nocd = false,       -- v1.12.4/v1.12.5：↓ 法术无冷却（C# 每帧清零角色技能剩余CD）
+    spell_nocd = false,       -- v1.12.0：↓ 法术无冷却（原生 EBGUSimpleState.CancelSkillCD=33）
     judge_left = false,       -- ← 翻滚必闪身
     judge_right = false,      -- → 定身必瞬击
     focus_apply_seq = 0,      -- v1.8.9：Num6 -> C# 应用已保存的预设棍势
+    atk_restore_seq = 0,      -- v1.12.13：Num/ -> C# 请求游戏原生属性刷新
+    hp_preset_seq = 0,        -- v1.12.14：Num* -> C# 将当前血量一次性设为已保存目标
     menu_cmd_seq = 0,         -- C# 浮窗 -> Lua 的命令序号
     slow_back = nil,          -- Num1 进入慢速前的速度
     fast_back = nil,          -- Num4/Ctrl+Num5 进入快速前的速度
@@ -680,7 +684,9 @@ local function write_control()
         f:write(string.format("spell_nocd=%d\n", State.spell_nocd and 1 or 0))
         f:write(string.format("judge_left=%d\n", State.judge_left and 1 or 0))
         f:write(string.format("judge_right=%d\n", State.judge_right and 1 or 0))
-        f:write(string.format("focus_apply_seq=%d\n", State.focus_apply_seq or 0))
+    f:write(string.format("focus_apply_seq=%d\n", State.focus_apply_seq or 0))
+    f:write(string.format("atk_restore_seq=%d\n", State.atk_restore_seq or 0))
+    f:write(string.format("hp_preset_seq=%d\n", State.hp_preset_seq or 0))
         f:write(string.format("slow_speed=%.4f\n", State.slow_speed or SLOW_SPEED))
         f:write(string.format("fast_speed=%.4f\n", State.fast_speed or FAST_SPEED))
         f:close()
@@ -1201,7 +1207,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-log("loaded v0.81; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num.=复原 Num2=闪身判定框 Num3=攻击判定框; F9=功能与快捷键菜单; Ctrl+Alt+F8=真实无敌; ↑识破+退寸 ↓法术无冷却 ←闪身 →瞬击")
+log("loaded v0.82; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num8=真实无敌 Num.=倍速复原 Num/=恢复正常攻击力 Num*=当前血量设为预设 Num2=闪身判定框 Num3=攻击判定框; F9=功能与快捷键菜单; ↑识破+退寸 ↓法术无冷却 ←闪身 →瞬击")
     write_control()
 end)
 
@@ -1227,7 +1233,6 @@ local function bind(key, mods, fn)
 end
 
 local CTRL = { ModifierKey.CONTROL }
-local CTRL_ALT = { ModifierKey.CONTROL, ModifierKey.ALT }
 
 local function toggle_mod()
     State.enabled = not State.enabled
@@ -1297,8 +1302,24 @@ local function apply_focus_preset()
     log("FOCUS preset hotkey seq=%d", State.focus_apply_seq)
 end
 
+-- v1.12.13：Num/ = 恢复正常攻击力。只发刷新请求，不碰倍速、血量、棍势。
+local function request_restore_normal_attack()
+    State.atk_restore_seq = (State.atk_restore_seq or 0) + 1
+    signal_sfx(false)
+    write_control()
+    log("RESTORE NORMAL ATK hotkey seq=%d", State.atk_restore_seq)
+end
+
+-- v1.12.14：Num* = 一次性将当前血量设为 F9 最近保存的目标；不锁，不碰 HpMax/棍势/倍速。
+local function request_apply_hp_preset()
+    State.hp_preset_seq = (State.hp_preset_seq or 0) + 1
+    signal_sfx(true)
+    write_control()
+    log("APPLY HP PRESET hotkey seq=%d", State.hp_preset_seq)
+end
+
 -- v1.10.0/v1.11.0：无敌 = 游戏原生 ImmueDamage(1) 真实免伤；不再写 DmgDef。
--- 热键故意放远：Ctrl+Alt+F8；菜单里也有切换按钮。
+-- 热键 Num8（与 Num7 霸体相邻）；菜单里也有切换按钮。
 local function set_invincible(want)
     want = want and true or false
     if State.invincible == want then return end
@@ -1340,7 +1361,7 @@ local function toggle_judge(name)
     set_judge(name, not State[name])
 end
 
--- v1.12.4/v1.12.5：↓ = 法术无冷却（C# 每帧清零技能剩余CD，并重置预冷却计时）
+-- v1.12.0：↓ = 法术无冷却（原生 CancelSkillCD 状态；由 C# 在游戏线程加/删）
 local function set_spell_nocd(want)
     want = want and true or false
     if State.spell_nocd == want then return end
@@ -1384,12 +1405,14 @@ bind(Key.DECIMAL, function() restore_speed() end)
 bind(Key.NUM_THREE, CTRL, function() toggle_bpod() end)
 bind(Key.DIVIDE, CTRL, function() toggle_pause() end)
 bind(Key.DECIMAL, CTRL, function() reset_all() end)
-
--- 无敌：故意放远，避免误触
-bind(Key.F8, CTRL_ALT, function() toggle_invincible() end)
+bind(Key.DIVIDE, function() request_restore_normal_attack() end)
+bind(Key.MULTIPLY, function() request_apply_hp_preset() end)
 
 -- 霸体：Num7（与现有 Num 热键簇一致）
 bind(Key.NUM_SEVEN, function() toggle_poise() end)
+
+-- 无敌：Num8（紧邻霸体 Num7）
+bind(Key.NUM_EIGHT, function() toggle_invincible() end)
 
 -- v1.12.0：箭头判定修改
 bind(Key.UP_ARROW, function() toggle_judge("judge_up") end)       -- 识破+退寸必成功
