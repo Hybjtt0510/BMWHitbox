@@ -59,14 +59,19 @@
 ## 运行要求
 
 - Windows 10/11 x64（Steam 版《黑神话：悟空》）
-- 已安装 **UE4SS**（Lua 脚本 Mod 加载器）
-- 已安装 **CSharpLoader**（C# Mod 加载器）
+- 已安装 **UE4SS v3.0.1 Beta #0**（黑猴适配包，Git SHA `bbdd918`，2024-08-29）
+- 已安装 **CSharpLoader 0.0.6 兼容版**
 - 本版本使用与当前工作机相同的加载器和游戏构建；其它游戏版本/加载器版本未验证
 
-本项目**不包含** UE4SS、CSharpLoader、游戏本体或其资源文件。请从它们各自的官方项目安装：
+本项目**不包含** UE4SS、CSharpLoader、游戏本体或其资源文件。前置下载和放置位置如下；**不要下错版本**：
 
-- UE4SS：<https://github.com/UE4SS-RE/RE-UE4SS>
-- CSharpLoader：<https://github.com/czastack/B1CSharpLoader>
+| 前置 | 在哪里下载 | 下载哪个文件 | 解压后放到哪里 |
+|---|---|---|---|
+| **UE4SS** | [Nexus Mods 黑猴专区 Files 页](https://www.nexusmods.com/blackmythwukong/mods/19?tab=files&file_id=400) | 主文件 **`WukongUE4SS 1.3`**（文件 ID 400，2024-08-29；不是其它版本/旧文件） | 把 `dwmapi.dll` 和整个 `ue4ss` 文件夹放到 `<Game>\b1\Binaries\Win64\` |
+| **CSharpLoader** | [GitHub 0.0.6 发布页](https://github.com/czastack/B1CSharpLoader/releases/tag/v0.0.6) | 直接下载 [B1CSharpLoader-compatible-0.0.6.zip](https://github.com/czastack/B1CSharpLoader/releases/download/v0.0.6/B1CSharpLoader-compatible-0.0.6.zip) | 把 `CSharpLoader` 文件夹和 `version.dll` 放到 `<Game>\b1\Binaries\Win64\` |
+
+> Nexus 页面里通常有多个文件和老版本：只下载 **`WukongUE4SS 1.3`**。不要用 GitHub 上的 UE4SS 通用版；也不要安装 CSharpLoader 最新 0.0.8（JIT 模式可能和其它修改器冲突，本项目验证的是 0.0.6）。
+> 已装好上述版本时，不要再覆盖/重装加载器；直接安装本 Mod 即可。
 
 安装加载器时不要覆盖已有的其它 Mod；本 Mod 只应新增自己的 Mod 目录并启用 Lua Mod 名称。
 
