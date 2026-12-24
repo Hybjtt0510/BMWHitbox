@@ -847,7 +847,7 @@ namespace BMWShapeBridge
 
             // ---------- 页脚 ----------
             DrawTextAt(hdc, status, 68, 884, 760, 26, _fontSmall, ColMuted, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            DrawTextAt(hdc, "v0.851", 1040, 884, 232, 26, _fontSmall, ColFaint, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            DrawTextAt(hdc, "v0.852", 1040, 884, 232, 26, _fontSmall, ColFaint, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
 
             if (memDc != IntPtr.Zero && bmp != IntPtr.Zero)
             {

@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.851"; } }
+        public string Version { get { return "0.852"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -39,6 +39,8 @@ namespace BMWShapeBridge
         // v1.12.8：黄眉实测同时存在 BANS 预警、下砸多球 sweep、常驻电裂缝和弹体，
         // 600 条时会先淘汰黄框。控件池硬上限 6000 ÷ 4 层 = 1500 条。
         private const int MAX_BINDINGS = 1500;
+        // v0.852：24 个待机/无效 sweep 的投射物不能再占满名额，把真正会命中的符箓挤掉。
+        private const int MAX_TRACKED_PROJECTILES = 128;
         // v1.8.6：一次 warning/sweep Notify 最多读取多少条 shape；warning 优先。
         // v1.12.8：黄眉 Atk_13 实测 total=9，原来的 8 会静默漏掉第 9 个下砸球。
         private const int MAX_WARN_SHAPES_PER_NOTIFY = 16;
@@ -3826,11 +3828,19 @@ namespace BMWShapeBridge
                                               FVector scale, FVector shapeRot, FVector fixedOffset,
                                               UWorld world, bool warning, int dur, int segments)
         {
+            // v0.852：夜叉王部分 CapsuleShape 的 r=0，真实尺寸在 Scale=(半径X, 半径Y, 半高Z)。
+            // 旧代码只用 radius 画环，24 段全是零长度（WIDGET FAIL），只剩几根轴向线，
+            // 看起来就是“蓝框漏了/只剩几条怪线”。取 Radius 与 XY Scale 的最大值即可兼容两种写法。
+            float ringRadius = radius;
+            float sx = (float)Math.Abs(scale.mX);
+            float sy = (float)Math.Abs(scale.mY);
+            if (sx > ringRadius) ringRadius = sx;
+            if (sy > ringRadius) ringRadius = sy;
             float half = (float)Math.Abs(scale.mZ);
-            if (half < radius) half = radius;
-            if (half <= radius + 0.5f)
+            if (half < ringRadius) half = ringRadius;
+            if (half <= ringRadius + 0.5f)
             {
-                AddSocketSphere(key, mesh, socket, radius, fixedOffset, world, warning, dur, segments);
+                AddSocketSphere(key, mesh, socket, ringRadius, fixedOffset, world, warning, dur, segments);
                 return;
             }
             FRotator rot = ShapeRotation(mesh, socket, shapeRot);
@@ -3841,8 +3851,8 @@ namespace BMWShapeBridge
                 double a1 = Math.PI * 2.0 * (i + 1) / segments;
                 for (int s = -1; s <= 1; s += 2)
                 {
-                    FVector p0 = new FVector { mX = (float)Math.Cos(a0) * radius, mY = (float)Math.Sin(a0) * radius, mZ = s * half };
-                    FVector p1 = new FVector { mX = (float)Math.Cos(a1) * radius, mY = (float)Math.Sin(a1) * radius, mZ = s * half };
+                    FVector p0 = new FVector { mX = (float)Math.Cos(a0) * ringRadius, mY = (float)Math.Sin(a0) * ringRadius, mZ = s * half };
+                    FVector p1 = new FVector { mX = (float)Math.Cos(a1) * ringRadius, mY = (float)Math.Sin(a1) * ringRadius, mZ = s * half };
                     AddSocketLine(key, mesh, socket, AddVec(RotateByRot(rot, p0), worldOff),
                                   AddVec(RotateByRot(rot, p1), worldOff), world, warning, dur, 1.3f);
                 }
@@ -3850,7 +3860,7 @@ namespace BMWShapeBridge
             double[] ang = new double[] { 0, Math.PI * 0.5, Math.PI, Math.PI * 1.5 };
             for (int i = 0; i < ang.Length; i++)
             {
-                FVector a = new FVector { mX = (float)Math.Cos(ang[i]) * radius, mY = (float)Math.Sin(ang[i]) * radius, mZ = -half };
+                FVector a = new FVector { mX = (float)Math.Cos(ang[i]) * ringRadius, mY = (float)Math.Sin(ang[i]) * ringRadius, mZ = -half };
                 FVector b = new FVector { mX = a.mX, mY = a.mY, mZ = half };
                 AddSocketLine(key, mesh, socket, AddVec(RotateByRot(rot, a), worldOff),
                               AddVec(RotateByRot(rot, b), worldOff), world, warning, dur, 1.3f);
@@ -4004,13 +4014,13 @@ namespace BMWShapeBridge
             glowMidC.A = 0.30f;
             glowFarC.A = 0.14f;
             // v1.7：core + 3 层发光 = 4 个控件/线；层数不够时只会少画外圈，不影响核心
-            UBorder glow3Box = HitboxWidgetFactory.TryCreateScreenLineColored(world, (float)a.mX, (float)a.mY,
+            UBorder glow3Box = HitboxWidgetFactory.TryCreateCanvasLineColored(world, (float)a.mX, (float)a.mY,
                 (float)e.mX, (float)e.mY, Math.Max(3f, thick * 7.8f), glowFarC);
-            UBorder glow2Box = HitboxWidgetFactory.TryCreateScreenLineColored(world, (float)a.mX, (float)a.mY,
+            UBorder glow2Box = HitboxWidgetFactory.TryCreateCanvasLineColored(world, (float)a.mX, (float)a.mY,
                 (float)e.mX, (float)e.mY, Math.Max(2f, thick * 4.2f), glowMidC);
-            UBorder glowBox = HitboxWidgetFactory.TryCreateScreenLineColored(world, (float)a.mX, (float)a.mY,
+            UBorder glowBox = HitboxWidgetFactory.TryCreateCanvasLineColored(world, (float)a.mX, (float)a.mY,
                 (float)e.mX, (float)e.mY, Math.Max(1.2f, thick * 2.1f), glowNearC);
-            UBorder core = HitboxWidgetFactory.TryCreateScreenLineColored(world, (float)a.mX, (float)a.mY,
+            UBorder core = HitboxWidgetFactory.TryCreateCanvasLineColored(world, (float)a.mX, (float)a.mY,
                 (float)e.mX, (float)e.mY, Math.Max(0.55f, thick), coreC);
             if (core == null)
             {
@@ -4895,7 +4905,7 @@ namespace BMWShapeBridge
                 }
                 return;
             }
-            if (Projectiles.Count >= 24) return;
+            if (Projectiles.Count >= MAX_TRACKED_PROJECTILES && !TryEvictUnbuiltProjectile()) return;
 
             BGUProjectileBaseActor p = FindByAddr<BGUProjectileBaseActor>(addr);
             if (p == null) p = Find<BGUProjectileBaseActor>(name);
@@ -4926,6 +4936,32 @@ namespace BMWShapeBridge
             Projectiles[key] = rec;
             _wantUpdates = true;
             BuildProjectileShapes(rec);
+        }
+
+        /// <summary>
+        /// v0.852：取消固定 24 个“已跟踪”名额的饥饿。百眼魔君 P2 的 24 个 EyeBall 一直
+        /// SWEEP WAIT valid=0（从未 Built，随 boss 阶段存活约112s），旧上限让之后的符箓连
+        /// AddProjectile 都进不来，整段 bindings=0。名额满时先淘汰最老的未建成等待项给新
+        /// 投射物让路；只淘汰 !Built 的，不碰已经画出的伤害/预警框。新上限仍保留以限制扫描成本。
+        /// </summary>
+        private static bool TryEvictUnbuiltProjectile()
+        {
+            string oldestKey = null;
+            int oldestBorn = int.MaxValue;
+            foreach (KeyValuePair<string, ProjectileRec> kv in Projectiles)
+            {
+                ProjectileRec r = kv.Value;
+                if (r == null || r.Built) continue;
+                if (oldestKey == null || r.BornMs < oldestBorn)
+                {
+                    oldestKey = kv.Key;
+                    oldestBorn = r.BornMs;
+                }
+            }
+            if (oldestKey == null) return false;
+            Log("PROJ EVICT WAIT " + ShortName(oldestKey));
+            RemoveProjectile(oldestKey);
+            return true;
         }
 
         /// <summary>把一个投射物的所有组件打出来：哪个 box、多大、什么朝向、相对 actor 在哪。</summary>
@@ -5005,16 +5041,20 @@ namespace BMWShapeBridge
                 && name.IndexOf("MF_LYS_HuangMei_03_JinShen_C_", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        // 只对已经确认属于“中心 50³ + 外圈扩散波”的几个 actor 使用 CheckComp 世界缩放。
+        // 只对已核实的 type=5 custom mesh 使用 CheckComp 世界缩放。
+        //   - 中心 50³ + 外圈扩散波：石猿 anshen/fire_Outer、皓斧 db、二郎神 axe_donut；
+        //   - 黄眉 AntiASS：SM_Tube_01 的 local bounds=10000,10000,2000，但 CheckComp WorldScale=0.04，
+        //     真实半尺寸=400,400,80。旧代码漏掉缩放，按 20000cm 画成巨大黄框并随 actor 活 10.1s。
         // 其它 type=5 custom check（黄风大圣 Bullet_06、二郎神 laser、石猿 iceblast 等）
         // 的 local bounds 本来就有各自含义，不能套用这套缩放，否则会凭空出现大方框。
-        private static bool UseWaveCheckWorldScale(string name)
+        private static bool UseCustomMeshWorldScale(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
             return name.IndexOf("BP_mgd_yuan_anshen_C_", StringComparison.OrdinalIgnoreCase) >= 0
                 || name.IndexOf("BP_mgd_yuan_MengHuanPY_fire_Outer_C_", StringComparison.OrdinalIgnoreCase) >= 0
                 || name.IndexOf("BP_hys_niumo_01_db_C_", StringComparison.OrdinalIgnoreCase) >= 0
-                || name.IndexOf("BP_mgd_yangjian_01_axe_donut_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+                || name.IndexOf("BP_mgd_yangjian_01_axe_donut_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("MF_LYS_HuangMei_03_AntiASS_C_", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static string FormatIntArray(TArrayReadWrite<int> arr)
@@ -5449,7 +5489,7 @@ namespace BMWShapeBridge
                         AddCompCylinder(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true, true);
                     else
                         AddCompBox(rec.Key, center, we, wo, world, dodgeWarning, 800, 1.2f, true,
-                            shapeType == 5 && UseWaveCheckWorldScale(rec.Name));
+                            shapeType == 5 && UseCustomMeshWorldScale(rec.Name));
                 }
                 else
                 {
@@ -5470,7 +5510,7 @@ namespace BMWShapeBridge
                         AddCompCylinder(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
                     else
                         AddCompBox(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true,
-                            shapeType == 5 && UseWaveCheckWorldScale(rec.Name));
+                            shapeType == 5 && UseCustomMeshWorldScale(rec.Name));
                 }
                 else
                 {
@@ -5993,7 +6033,7 @@ namespace BMWShapeBridge
                     found++;
                     string addr = p.GetAddress().ToInt64().ToString(CultureInfo.InvariantCulture);
                     AddProjectile(name, addr, "", "");
-                    if (Projectiles.Count >= 24) break;
+                    if (Projectiles.Count >= MAX_TRACKED_PROJECTILES) break;
                 }
                 Log("scan projectiles=" + found + " tracked=" + Projectiles.Count);
             }

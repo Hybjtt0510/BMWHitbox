@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.851**（内部迭代号为 1.12.18）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.852**（内部迭代号为 1.12.19）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -84,7 +84,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - **↑ 识破/退寸（`judge_up`）**：同一键负责劈棍破棍式与戳棍退寸，只在 `ComboA_z_01`（含 `_weak`）/ `combob_z_01`（含 `qiang_combob_z_01`）切手重棍起点触发；按游戏时间 0.1s 后发一次自伤事件，0.2s 后结束。优先走 `BUS_EventCollectionCS.Evt_TriggerNormalDamageEvent`，delegate 为空时直接反射调用玩家的 `BUS_BeAttackedComp.OnHandleNormalDamageEffect`（`DmgReason=Skill(2)`，EffectID 20280704）。成功时日志 `immediate has288=1`、HP 不变；失败时 `HP DROPPED` 且真实扣血。**不要回补/限幅 HP**；0.2s 黄框只是视觉提示，不是弹射物/碰撞体。不要恢复 Buff 287/288、PreHR、`TriggerEffectToTarget` 等已否决路径。
 - **↓ 法术无冷却（`spell_nocd`）**：每游戏帧遍历 `BUS_SkillInstsCompSvr.SkillInstsData`（后备 `BUS_SkillInstsComp`），把 `SkillCanCastCooldownRemainingTime` 中 >0 的项清零，必要时把 `BeginCalcSkillPreCDTime` 置 -1；日志 `SPELLNOCD hooked ...` / `zeroed remaining cooldown entries=...`。`CancelSkillCD(33)` 只让检查函数放行、实际仍冷却，已废弃。
 
-### 2.2 F9 菜单（v0.851 / 内部 v1.12.18）
+### 2.2 F9 菜单（v0.852 / 内部 v1.12.19）
 
 - 面板 1320×920，水墨背景 `menu_bg.jpg`（Mod 目录或 `%LOCALAPPDATA%\b1\shape_bridge\`；缺失回退纯色渐变）。
 - 左块从上到下：判定框（检测总开关 / 闪身判定框 / 攻击判定框 / BPOD 身体框，4 个可点按钮）→ 数值调节（当前棍势 / 基础攻击 / 当前血量）→ 时间流速 → 状态开关（满棍势 / 无敌 / 霸体 / 恢复正常攻击力）；右块快捷键按方向键 / Num / Ctrl 分组。
@@ -118,6 +118,11 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 控件池必须有归还路径；`WIDGET FAIL`/`WARN LIMIT` 的日志路径不能删除。
 - **v0.85 HUD 重建生命周期（真实远程复现，改动核心）**：同一 `UWorld` 下游戏的 HUD page 2 可能被重建很多次（远程日志一次会话 `PREWARM start … widgets=0` 至少10次），旧 `UCanvasPanel` 失效后 `HitboxWidgetFactory.GetCanvas` 会清池并 `_created=0`，随后重新预建6000。v0.84 及以前**只清了工厂池，没有清 `BMWShapeBridge.Bindings`/`Projectiles`**：旧 Binding 仍指向旧画布上的 `UBorder`，日志 `wFail=0`、`SHAPE/DIRECTWARN` 都正常却看不见；旧 Binding 被 `RemoveAt→Destroy` 时还把旧 UBorder 压入新 `_free`，`CreateBoxColored` 只改属性不再 `AddChildToCanvas`，于是“偶有框、位置不对”。v0.85 约束：每个池有 `Generation`（每次重置池++）；`_boxGeneration` 记录每个 UBorder 的世代，`CreateBoxColored` 弹池和 `Destroy` 归还都必须 `IsCurrentBox`（低层有效且世代==当前）；`BMWShapeBridge._widgetGeneration` 同步：tick开头/预暖/BeginFrame 后 `CheckWidgetGeneration`，世代变化时 `CANVAS REBUILD gen=A->B at=… drop stale bindings=N projectiles=M pool=…` 并 **`ClearBindingsFast()` 而非 RemoveAt/Destroy**（旧控件绝不归还新池），随后 `UpdateDirectWarnings` 的轮询在同 tick/下一tick 重建当前活跃 warning；事件驱动的 damage/projectile 后续新事件重建。不要改回“只重置工厂池、Bindings原样留着”，也不要让旧世代控件进入新池。
 - **v0.851 坐标换算与近裁剪（保留 v0.85 的世代修复，补上远程剩余缺陷）**：v0.85 远程仍“整类看不见、部分边缺、错位”，日志 `CANVAS GENERATION gen=0->6` 但换代点绑定为零、没有一条 `CANVAS REBUILD`，所以不能把剩余问题继续归咎于控件池。`TryScreenToCanvas` 在有当前帧几何时必须走 `USlateLibrary.ScreenToWidgetLocal(world, _frameGeo, screen, out local, false)`：`ProjectWorldLocationToScreen` 返回的是**视口局部像素**，Slate 的 `AbsoluteToLocal` 要的是应用/桌面绝对坐标；直接把视口像素喂给 `AbsoluteToLocal` 会在多屏/窗口偏移（例如副屏负坐标）时整类算到屏幕外。没有帧几何时才退回旧的校准路径。`ProjectSegmentToCanvas` 先按相机位置/朝向的有符号深度在相机近裁剪面 `NearClip=5` 截段，再把两端投影；只有整段在近裁剪之后（无可见交段）才返回 false。整段共用一次投影，不要退回“任一端 `ProjectToCanvas` 失败就整条隐藏”的旧写法。`BMWShapeBridge.cs` 的线段调用点与 `HitboxWidgetFactory.cs` 都走这套路径。
+- **v0.852 四处回归修复（保留以上全部修复）**：
+  - **只换算一次**：`ProjectSegmentToCanvas` 已经返回当前画布局部坐标；`AddLinePair` 必须调用 `TryCreateCanvasLineColored(world, localX1, localY1, localX2, localY2, …)`，它直接建控件，不得再调用 `ToCanvas`/`ScreenToWidgetLocal`。旧 `TryCreateScreenLineColored` 对局部坐标二次换算，首帧长度/方向错误、退化几何还会被计为 WIDGET FAIL；不要再给已经 local 的坐标套第二层转换。
+  - **夜叉王零半径胶囊**：`AM_HYS_HongHaiEr_02A_Atk_06_dalei` 等 `CapsuleShape` 给 `r=0、Scale=(110或170,110或170,3000)`。`AddSocketCapsule` 的 `ringRadius=max(radius,|scale.x|,|scale.y|)`、`half=max(|scale.z|,ringRadius)`；环与轴向线都用 `ringRadius`。旧代码把 radius=0 当半径，24 段环全长为0 → 只剩4根轴向线，`WIDGET FAIL`/`wFail` 增长（第一轮误判为池耗尽，`live=0/created=6000` 实为线段在借控件前就被拒绝，并不是池泄漏）。不要再回退成只用 radius。
+  - **百眼魔君 P2 符箓名额饥饿**：`Projectiles` 里包含尚未 Built 的 `SWEEP WAIT valid=0` EyeBall；旧 `Count>=24` 把24个永不完成的等待项当满额，真实符箓连 `AddProjectile` 都进不来，整段 `bindings=0`。现 `MAX_TRACKED_PROJECTILES=128` 且 `AddProjectile` 满额时 `TryEvictUnbuiltProjectile()` 淘汰最老的 `!Built` 等待项并记 `PROJ EVICT WAIT`，只保护已建成绑定。不要改回固定24，也不要按 EyeBall 名字直接删（保留等待项将来变有效的通路）；`STAT projectiles` 包含等待项，不等于可见框数量。
+  - **黄眉 AntiASS 自定义网格**：`MF_LYS_HuangMei_03_AntiASS_C_` 的 `SM_Tube_01` local bounds=10000,10000,2000、WorldScale=0.04，真实半尺寸400,400,80；旧 `UseWaveCheckWorldScale` 白名单漏它，`AddCompBox(...,scaleLocal=false)` 画成约200m巨框。白名单改名 `UseCustomMeshWorldScale` 并精确加入 `MF_LYS_HuangMei_03_AntiASS_C_`（不含 AntiASS2 的球型 r330，它由 `GetScaledSphereRadius` 本来已缩放）。不要泛化到所有 type=5（其它 mesh local bounds 语义不同）。其10.125s寿命是真的 actor 存活到 `PROJ END`，不是残留绑定；本次只修巨大尺寸，是否应作为状态场隐藏需更多命中证据。
 - `MAX_BINDINGS=1500`，蓝 warning 满容量时淘汰黄 damage；黄线不能占满容量把蓝线静默挤掉。单 Notify 上限 `MAX_WARN_SHAPES_PER_NOTIFY=16`、`MAX_SWEEP_SHAPES_PER_NOTIFY=16`，超过要打 `WARN SHAPE TRUNC`/`SWEEP SHAPE TRUNC`。
 - UMG 画布来自 `GSE.GSUI.GSUI.UIMgr.FindUIPage(world, 2).MainCon`；缓存前要校验 world 和 canvas 仍有效。
 
@@ -162,7 +167,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.851`、`SPEEDHACK dll=<path>`、`SPEEDHACK loaded`；开启检测后看 `JUDGE hooks installed`。不是 1x 才需要 install。
+1. 看启动日志：`init v0.852`、`SPEEDHACK dll=<path>`、`SPEEDHACK loaded`；开启检测后看 `JUDGE hooks installed`。不是 1x 才需要 install。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -212,7 +217,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.851` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.852` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -230,7 +235,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - v1.12.8 黄眉显示修复：容量 1500 / 预热 6000 / sweep 上限 16；`MF_LYS_HuangMei_03_B1305` 电裂缝不被蓝预警淘汰且去重；`75xiao/45xiao1` 的 Root r99999 与 `Ct_02` r6000 定向放行；`JinShen` 金身状态场不画。不要用全局取消 Root 过滤或淘汰规则来替代。
 - v0.84 实测排错记录：0.82 的恢复攻击力靠 `Evt_AttrRefreshReq` 不生效；0.83 在新加载器 Develop=1 下 NativeSpeed 找不到 DLL、fallback 复位被节流；0.84 已修并实机回归。不要回退这些修复。
 - v0.85 实测背景：远程 Windows 玩家反馈“其他功能成功、框几乎不显示、偶尔有且位置不对”，三核心文件 SHA-256 与0.84一致；日志大量 `SHAPE/DIRECTWARN`、`wFail=0/warnDrop=0/skipped=0` 但 `PREWARM start widgets=0`反复出现，`STAT bindings=240 widgets=960`后再次重建。确认是旧世代控件被错当新画布可用；修复见 §3.1。该类问题只在 HUD 实际重建且旧 Binding 未清零的机器/时机暴露，普通本机回归可能不复现，必须用受影响机日志的 `CANVAS REBUILD`、`PREWARM`、`STAT bindings/widgets` 验证。
-- v0.851 实测状态：本机（Windows、Steam 游戏 `1.0.21.23831`、双屏、B 通道加载器不带 ShowInfo）实机跑修复后的构建，`init`/`SPEEDHACK loaded`/native ticker 正常，监控 318 张截图、`wFail=0/warnDrop=0/skipped=0`，用户确认未发现问题。本机并未复现远程机器的 HUD 重建时序，因此**远程双屏受影响机仍需按 Release 里转交的测试清单实机确认**：重点看原位置（副屏负坐标）蓝/黄框是否重新出现且对齐、近镜头大框是否只裁可见段而不再整段消失、是否出现横跨屏幕/接错线，以及换代后是否仍正常。远端确认前不要把本机通过写成“远程已修复”。
+- v0.851 实测状态：本机首轮（`init v0.86`测试构建）318张截图未见异常，后来23:20–23:38长测三处问题（黄眉AntiASS巨框、百眼P2符箓无框、夜叉王胶囊缺环），已由 **v0.852** 取代。**只维护最新v0.852，不再把v0.851当有效候选**；远程0.851即便通过也不能直接推0.852，需按v0.852 Release的新清单重测。
+- v0.852 实测状态（2026-12-24 23:58:30–2026-12-25 00:15:01，用户从Steam正常启动，本机双屏 B通道加载器无ShowInfo）：`init v0.852`、`SPEEDHACK loaded`、`NativeTicker registered valid=True`；整段 `WIDGET FAIL=0`、所有102条`STAT`的`wFail=0`、无Exception/WARN LIMIT/BINDING LIMIT/EVENT DROP/FATAL/MissingMethod。00:05:05夜叉王 `AM_HYS_HongHaiEr_02A_Atk_06_dalei` 胶囊警告再出现时没有WIDGET FAIL，连带`BUILT …Dao60MSector… bindings=40`。00:11:27百眼P2 24个EyeBall等待后 `projectiles` 增至109（>旧24）、`BUILT …P2_Bullet_8603…`成功、`STAT bindings=216 widgets=864 peak=1176 wFail=0`，证明符箓不再被名额卡死；随后101个EyeBall等待项仍在但未再挤掉新符箓。监测用`monitor_live`1s兜底 + `FastGrab.exe … 1600 80 50 60` 50ms目标约20fps，共11842张高频截图（全段含空闲avg_fps=6.5；用户认为之前1s太稀，下一轮继续用高频）。**本轮日志没有再遇到黄眉AntiASS那招，AntiASS缩放修复属于代码/离线构建验证，仍需受影响机或下一轮实机确认；远程原双屏坐标/近裁剪也仍需按Release清单确认。** 测完00:25:18两监测已正常STOP、flags `monitor.on`/`perf.on`已删，游戏进程0。自用v0.83/v0.84快照仍未动。
 - v1.11.0 的 `ImmueStiff(17)` 霸体和 F9 的 Esc 关闭保留；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`SPEEDHACK dll/loaded`、`JUDGE hooks installed` 和 `SHAPE` 是否仍然出现。

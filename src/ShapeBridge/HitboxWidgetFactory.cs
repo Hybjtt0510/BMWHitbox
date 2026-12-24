@@ -292,7 +292,13 @@ namespace BMWHitboxUIPrototype
             _frameCanvas = null;
         }
 
-        public static UBorder TryCreateScreenLineColored(UWorld world, float x1, float y1, float x2, float y2, float thickness, FLinearColor color)
+        /// <summary>
+        /// v0.852：调用方已用 ProjectSegmentToCanvas 把两端转换为当前画布局部坐标；
+        /// 这里直接使用局部坐标建控件，绝不能再调用 ToCanvas/ScreenToWidgetLocal 做第二次换算。
+        /// 旧 v0.86-v0.851 的 TryCreateScreenLineColored 把局部坐标又当视口像素换了一次，
+        /// 首帧长度/方向会错，退化线段还会被误记为 WIDGET FAIL。
+        /// </summary>
+        public static UBorder TryCreateCanvasLineColored(UWorld world, float x1, float y1, float x2, float y2, float thickness, FLinearColor color)
         {
             float dx = x2 - x1;
             float dy = y2 - y1;
@@ -302,19 +308,13 @@ namespace BMWHitboxUIPrototype
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return null;
 
-            FVector2D a = ToCanvas(world, canvas, new FVector2D { mX = x1, mY = y1 });
-            FVector2D b = ToCanvas(world, canvas, new FVector2D { mX = x2, mY = y2 });
-            float dx2 = (float)(b.mX - a.mX);
-            float dy2 = (float)(b.mY - a.mY);
-            float len2 = (float)Math.Sqrt(dx2 * dx2 + dy2 * dy2);
-            if (len2 < 0.5f) return null;
-            float mx = (float)((a.mX + b.mX) * 0.5);
-            float my = (float)((a.mY + b.mY) * 0.5);
-            UBorder box = CreateBoxColored(canvas, mx, my, len2, thickness, color);
+            float mx = (x1 + x2) * 0.5f;
+            float my = (y1 + y2) * 0.5f;
+            UBorder box = CreateBoxColored(canvas, mx, my, len, thickness, color);
             if (box == null) return null;
 
             box.SetRenderTransformPivot(new FVector2D { mX = 0.5f, mY = 0.5f });
-            box.SetRenderTransformAngle((float)(Math.Atan2(dy2, dx2) * 180.0 / Math.PI));
+            box.SetRenderTransformAngle((float)(Math.Atan2(dy, dx) * 180.0 / Math.PI));
             return box;
         }
 
