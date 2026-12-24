@@ -2,159 +2,145 @@
 
 **《黑神话：悟空》判定框可视化 Mod · v0.84**
 
-把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、真实无敌、霸体、识破/退寸、法术无冷却等练习工具。
+把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到画面上，并提供倍速、棍势、血量、无敌、霸体、识破/退寸等练习工具。
 
-> 仅供学习、单机测试与个人调试使用。请先备份存档；游戏更新后可能失效或闪退。
-
----
-
-## 先选通道：v0.84 只验证了下面两种装法（二选一，不要混）
-
-**同一个 `BMWHitbox-v0.84.zip` 同时支持两条通道，不需要下两个不同的 Mod 包。区别只在于 CSharpLoader 从哪来、装不装数显。**
-
-| 通道 | 适合谁 | CSharpLoader 来源 | 数显 ShowInfo |
-|---|---|---|---|
-| **A · 纯净通道** | 不需要数显，只想用判定框/练习功能 | **官方上游 CSharpLoader 0.0.8 原包** | **不装** |
-| **B · 数显共存通道** | 已经在用数显 | **ShowInfo `v2.0-dev.7` 或 `v2.0-dev.8` 压缩包里自带的那套** | 装同一版本的数显 |
-
-### 实测兼容范围（2026-12-24，Windows / Steam 游戏 `1.0.21.23831`）
-
-| 环境 | 结论 |
-|---|---|
-| **通道 A**：官方上游 CSharpLoader 0.0.8 原包 + BMWHitbox v0.84，**不装 ShowInfo** | ✅ 实测通过 |
-| **通道 B**：ShowInfo **`v2.0-dev.7`** 包自带 CSharpLoader + ShowInfo v2.0-dev.7 + BMWHitbox v0.84 | ✅ 实测通过（作者当前推荐版） |
-| **通道 B**：ShowInfo **`v2.0-dev.8`** 包自带 CSharpLoader + ShowInfo v2.0-dev.8 + BMWHitbox v0.84 | ✅ 实测通过（作者说新版游戏结算页有回归，建议优先 dev.7） |
-| ShowInfo `v2.0-dev.6` 及更早、`山月定制` | ❌ 不适配，不要按本说明安装 |
-| 一周年整合包 `v2.0-LZ-1stAnniv-dev.10.1.5` / `.10.1.0` / `.10.1`（含 BossRushV4） | ❌ 不支持。**即使完全不装 BMWHitbox，这些包里的 BossRushV4 自身也会崩溃或“自定义连战”没有界面/内容**；不是缺前置，也不能靠本 Mod 修。它们不是纯数显。 |
-| 官方 CSharpLoader 0.0.6 / 0.0.7、其它加载器、把官方 0.0.8 与 ShowInfo 混用 | ❌ 未验证，不要混；`install.ps1` 会拒绝未识别的加载器 |
-| 风灵月影等修改器 | 不做兼容适配；官方 0.0.8 默认开启 JIT，尤其不要与修改器同时开 |
-
-> BMWHitbox 本身**不依赖 ShowInfo**，数显只是可选的邻居。ShowInfo 的说明里写作：实时关键数据显示 MOD（ShowInfo，社区俗称“数显”，作者：宋笛很厉害）。
+> 只供单机练习/调试。先备份存档。游戏更新后可能失效或闪退。
 
 ---
 
-## 安装前：找到游戏目录（两条通道都先做）
+## 开始前：要装两个前置，最后才装本 Mod
 
-下面把游戏安装目录叫作 `<Game>`。典型位置例如 `D:\Steam\steamapps\common\BlackMythWukong`，每个人盘符可能不同。
+**BMWHitbox 不能单独运行，它需要两个外部前置：**
 
-1. 打开 **Steam** → 左上「库」→ 右键**黑神话：悟空** →「管理」→「浏览本地文件」。
-2. 在弹出的文件夹里依次进入 **`b1` → `Binaries` → `Win64`**。
-3. 这个 `Win64` 文件夹里应该能看到 `b1-Win64-Shipping.exe`。**本教程所有前置和 Mod 都是往这个 `Win64` 文件夹里放。**
+1. **UE4SS**：让游戏能跑判定脚本（Lua），负责抓到“什么时候出招、判定长什么样”。**没它 = 没有判定框。**
+2. **CSharpLoader**：一个“C# Mod 加载器”。我们的绘制程序 `BMWShapeBridge.dll`、F9 面板和练习功能是 C# 写的，CSharpLoader 负责把这个 DLL 加载进游戏。**它自己不画框，但没它 = Mod 根本不加载。** 本 Mod 压缩包不包含 CSharpLoader，需要你单独准备。
 
-> **安装/覆盖任何文件之前必须先完全退出游戏**（任务管理器里不能有 `b1-Win64-Shipping.exe`）。不要在游戏运行时替换 DLL。
->
-> 如果游戏装在 `C:\Program Files (x86)\...`，解压复制时 Windows 可能要求管理员权限：右键 PowerShell →「以管理员身份运行」再执行命令。
+**CSharpLoader 有两套来源，二选一，不能混：**
 
----
+| 你的情况 | CSharpLoader 用哪套 | 数显（ShowInfo） |
+|---|---|---|
+| **不用数显** → 选方法一 | 官方原版 **CSharpLoader 0.0.8** | 不装 |
+| **要用数显** → 选方法二 | **ShowInfo `v2.0-dev.7` 或 `v2.0-dev.8` 压缩包里自带的那套** | 装同版本数显 |
 
-## 共同前置：UE4SS（A、B 两条通道都需要）
-
-本 Mod 的判定事件由 UE4SS 的 Lua 部分产生，**不装 UE4SS 就没有判定框**。
-
-1. 打开 [Nexus Mods 黑神话悟空 UE4SS 页面（Files）](https://www.nexusmods.com/blackmythwukong/mods/19?tab=files&file_id=400)。Nexus 需要登录/注册免费账号。
-2. 只下载主文件 **`WukongUE4SS 1.3`**（文件 ID 400，2024-08-29；**不要**下 GitHub 上的 UE4SS 通用版，也不要下其它老版本）。
-3. 把它解压，里面应有 `dwmapi.dll` 和 `ue4ss` 文件夹。
-4. 把 **`dwmapi.dll`** 和整个 **`ue4ss` 文件夹**复制到 `<Game>\b1\Binaries\Win64\`。完成后应存在：
-   - `<Game>\b1\Binaries\Win64\dwmapi.dll`
-   - `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`
-5. **已经装好并能进游戏**的话不用重装这一步，直接去下面你选的通道。
+> 数显 = 实时关键数据显示 MOD（ShowInfo，社区俗称“数显”，作者：宋笛很厉害）。
+> 两套 CSharpLoader **不能混装**。装错时安装脚本会提示你回来看这张表。
 
 ---
 
-## 通道 A · 纯净通道（不用数显）
+## Windows 10 / 11 按键小抄（不会操作先看这里）
 
-**你要装的前置只有：UE4SS + 官方上游 CSharpLoader 0.0.8。不要装 ShowInfo。**
-
-1. 打开 [CSharpLoader v0.0.8 发布页](https://github.com/czastack/B1CSharpLoader/releases/tag/v0.0.8)，下载 **`B1CSharpLoader-0.0.8.zip`**（直链：[点击下载](https://github.com/czastack/B1CSharpLoader/releases/download/v0.0.8/B1CSharpLoader-0.0.8.zip)）。
-2. **完全退出游戏。**
-3. 解压后进入包里的 `b1\Binaries\Win64\`，应能看到 **`version.dll`** 和 **`CSharpLoader`** 文件夹。
-4. 如果 `<Game>\b1\Binaries\Win64\` 里以前装过其它 CSharpLoader：先把旧的 `version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**（别把两套混在一起；里面如果已有本 Mod，会在下面重新装回）。
-5. 把包里的 **`CSharpLoader` 文件夹**和 **`version.dll`** 复制进 `<Game>\b1\Binaries\Win64\`。完成后至少应有：
-   - `<Game>\b1\Binaries\Win64\version.dll`
-   - `<Game>\b1\Binaries\Win64\CSharpLoader\CSharpModBase.dll`
-   - `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\`（里面此时**不应有 `ShowInfo` 文件夹**；有的话整夹移走到桌面）
-6. 官方 0.0.8 的 `CSharpLoader\b1cs.ini` 默认是 `Develop=1`、`Console=1`、`EnableJit=1`：
-   - 启动游戏时可能多弹一个**黑色控制台窗口**，这是原包正常行为，不要点它里面的东西当报错；
-   - 想安静一点，可以在确认能运行后把它改成 `Console=0` 保存；`EnableJit=1` 是官方原包默认值，本通道就是按原包默认值实测的；
-   - 官方 0.0.8 是 **JIT 模式**，可能与其他修改器（如风灵月影）冲突，不要同时开。
-7. 继续看下面「安装 BMWHitbox」。
+- `Win + E`：打开文件资源管理器（就是“我的电脑”）。
+- `Ctrl + L`（或 `Alt + D`）：选中资源管理器地址栏。**把路径粘进去按回车**就能直达文件夹（复制用 `Ctrl+C`，粘贴用 `Ctrl+V`）。
+- 复制文件/文件夹：选中后 `Ctrl+C`；到目标文件夹按 `Ctrl+V` 粘贴；**替换**时选“替换目标中的文件”。
+- 重命名：选中后按 `F2`；删除：`Delete`；后退：`←`。
+- Win11 在文件夹空白处右键 →「**在终端中打开**」；Win10 按住 `Shift` 再右键空白处 →「**在此处打开 PowerShell 窗口**」。
+- 所有系统通用：在文件夹里按 `Ctrl+L`，输入 `powershell` 按回车，也能在这个文件夹打开 PowerShell。命令粘进去后按 **回车**执行。
+- `Win + R`：打开“运行”小窗。输入 `%LOCALAPPDATA%\b1\shape_bridge` 回车，可打开本 Mod 的日志文件夹。
 
 ---
 
-## 通道 B · 数显共存通道（ShowInfo v2.0-dev.7 / v2.0-dev.8）
+## 第 1 步：找到游戏文件夹（`Win64`）
 
-**CSharpLoader 必须用 ShowInfo 压缩包自带的那套，不要用官方 0.0.8 原包，不要两套混。**
+下面所有东西都放到这同一个文件夹里：
 
-1. 打开[ShowInfo（数显，作者：宋笛很厉害）发布日志](https://github.com/B1-9-Curses-SpeedRunning/b1-showinfo-docs/blob/master/docs/quick-start/release.md)。
-2. 优先下载作者当前推荐版 **`v2.0-dev.7`**（页面“推荐版本”处的蓝奏云链接；`v2.0-dev.8` 也实测通过，但作者说新版游戏结算页有回归、建议先用 dev.7）。**不要下 10.1 / 10.1.0 / 10.1.5 一周年整合包**（原因见上面兼容表）。
-3. **完全退出游戏。**
-4. 如果以前装过官方 0.0.8 或别的 CSharpLoader：先把旧的 `<Game>\b1\Binaries\Win64\version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**。**不要直接覆盖混用。**
-5. 解压 ShowInfo 的 `v2.0-dev.7.zip`，包里根目录有 `version.dll` 和 `CSharpLoader\`（其中 `CSharpLoader\Mods\ShowInfo\showInfo.dll` 就是数显本体）。把 **`version.dll`** 和整个 **`CSharpLoader` 文件夹**复制到 `<Game>\b1\Binaries\Win64\`。完成后应存在：
-   - `<Game>\b1\Binaries\Win64\version.dll`
-   - `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\ShowInfo\showInfo.dll`
-   - `<Game>\b1\Binaries\Win64\CSharpLoader\b1cs.ini`（ShowInfo 自带，含 `InitDelay=30`）
-6. **不要运行 ShowInfo 原版的卸载脚本**：它会删除整个 `CSharpLoader\` 和 `version.dll`，会把我们的 Mod 和加载器一起删掉。只停用数显时把 `CSharpLoader\Mods\ShowInfo` 整个文件夹移到桌面即可；要卸载本 Mod 见下面专门章节。
-7. 继续看下面「安装 BMWHitbox」。
+```text
+<你的游戏安装目录>\b1\Binaries\Win64\
+```
+
+典型位置是 `D:\Steam\steamapps\common\BlackMythWukong\b1\Binaries\Win64\`，盘符和目录以你的实际为准。
+
+**怎么找：** 打开 Steam →「库」→ 右键《黑神话：悟空》→「管理」→「浏览本地文件」→ 依次双击进入 `b1` → `Binaries` → `Win64`。这个文件夹里应该有 `b1-Win64-Shipping.exe`。记住它，下面统称 **`Win64`**。
+
+> **安装/覆盖文件前必须先退出游戏。** 不要在游戏开着时替换 DLL。
 
 ---
 
-## 安装 BMWHitbox（A、B 两条通道的最后一步都一样）
+## 第 2 步：装 UE4SS（两条路都要）
 
-1. **下载：** [BMWHitbox-v0.84.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.84/BMWHitbox-v0.84.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下 GitHub 的 `Source code` 压缩包。
-2. 把 zip 解压到一个普通文件夹（例如桌面）。解压后应能看到 `scripts`、`dist`、`README.md`。
-3. **完全退出游戏。**
-4. 在解压后的文件夹里打开 PowerShell：在文件夹空白处按住 Shift + 右键 →「在此处打开 PowerShell 窗口」（或点资源管理器地址栏，输入 `powershell` 回车）。运行：
+1. 打开 [Nexus Mods 的 UE4SS 页面（Files）](https://www.nexusmods.com/blackmythwukong/mods/19?tab=files&file_id=400)（要登录免费 Nexus 账号）。
+2. 只下载主文件 **`WukongUE4SS 1.3`**（文件 ID 400，2024-08-29）。**不要下错成其它版本/旧文件，也不要用 GitHub 上的通用版 UE4SS。**
+3. 解压它，把 **`dwmapi.dll`** 和整个 **`ue4ss`** 文件夹复制进 `Win64`。完成后应存在：
+   - `Win64\dwmapi.dll`
+   - `Win64\ue4ss\Mods\mods.txt`
+4. 如果以前已经装好 UE4SS 并能正常用，这一步不用重做。
+
+---
+
+## 第 3 步：装 CSharpLoader（按你的情况选方法一或方法二）
+
+### 方法一：不用数显 → 官方原版 CSharpLoader 0.0.8
+
+1. 打开 [CSharpLoader v0.0.8 发布页](https://github.com/czastack/B1CSharpLoader/releases/tag/v0.0.8)，下载 **`B1CSharpLoader-0.0.8.zip`**（[直接下载链接](https://github.com/czastack/B1CSharpLoader/releases/download/v0.0.8/B1CSharpLoader-0.0.8.zip)）。
+2. **先退出游戏。**
+3. 解压这个 zip，进入里面的 `b1\Binaries\Win64\`，能看到 **`version.dll`** 和 **`CSharpLoader`** 文件夹。
+4. 如果 `Win64` 里以前装过别的 CSharpLoader：先把旧的 `version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**（别混着覆盖）。
+5. 把 zip 里的 **`CSharpLoader` 文件夹**和 **`version.dll`** 一起复制进 `Win64`。完成后：
+   - `Win64\version.dll` 存在
+   - `Win64\CSharpLoader\CSharpModBase.dll` 存在
+   - `Win64\CSharpLoader\Mods\` 里面**不要有 `ShowInfo` 文件夹**（有就整个移到桌面）
+6. 官方 0.0.8 原包第一次启动**可能多弹一个黑色控制台窗口**，这是正常的，不用怕；`b1cs.ini` 默认 `EnableJit=1`，不要和风灵月影等修改器同时开。确认能用之后可以把 `Win64\CSharpLoader\b1cs.ini` 里的 `Console=1` 改成 `Console=0` 关掉黑窗（不改也能用）。
+
+### 方法二：要用数显 → ShowInfo `v2.0-dev.7` / `v2.0-dev.8` 包自带的那套
+
+1. 打开[数显作者（宋笛很厉害）的发布日志](https://github.com/B1-9-Curses-SpeedRunning/b1-showinfo-docs/blob/master/docs/quick-start/release.md)，下载作者当前推荐的 **`v2.0-dev.7`**（页面“推荐版本”处点蓝奏云链接）。`v2.0-dev.8` 也支持，但作者说新版游戏结算页有回归，**先用 dev.7 更稳**。
+   - **不要下载页面里的 `10.1 / 10.1.0 / 10.1.5` 一周年整合包，也不要下“山月定制”或 `dev.6` 及更早版本。** 原因见文末「兼容范围」。
+2. **先退出游戏。**
+3. 如果以前装过官方 0.0.8 或别的加载器：先把 `Win64` 里旧的 `version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**。**不要直接覆盖混用。**
+4. 解压 ShowInfo 的 zip：里面根目录就有 `version.dll` 和 `CSharpLoader\` 文件夹（`CSharpLoader\Mods\ShowInfo\showInfo.dll` 就是数显本体）。把 ShowInfo 包里的 **`version.dll`** 和整个 **`CSharpLoader` 文件夹**复制进 `Win64`。完成后：
+   - `Win64\version.dll` 存在
+   - `Win64\CSharpLoader\Mods\ShowInfo\showInfo.dll` 存在
+   - `Win64\CSharpLoader\b1cs.ini` 是 ShowInfo 包里带的那份（里面有 `InitDelay=30`）
+5. **不要运行 ShowInfo 原版自带的卸载脚本**——它会删掉整个 `CSharpLoader\` 和 `version.dll`，把我们 Mod 也一起删掉。只想停用数显时，把 `Win64\CSharpLoader\Mods\ShowInfo` 整个文件夹移到桌面即可。
+
+---
+
+## 第 4 步：安装 BMWHitbox v0.84
+
+1. **下载：** [BMWHitbox-v0.84.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.84/BMWHitbox-v0.84.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要点 GitHub 的 `Source code`。
+2. 把 `BMWHitbox-v0.84.zip` 解压到桌面或任意普通文件夹。解压后应能看到 `scripts`、`dist` 两个文件夹。
+3. **先退出游戏。**
+4. 打开解压后的文件夹，在文件夹空白处打开 PowerShell（Win11：右键→「在终端中打开」；Win10：`Shift`+右键→「在此处打开 PowerShell 窗口」；或按 `Ctrl+L` 输入 `powershell` 回车）。
+5. 粘入下面这行，按回车：
 
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
    ```
 
-   - 脚本会自动找 Steam 游戏目录。找不到时加 `-GameDir "你的游戏目录"`，例如：
+   - 找不到游戏路径时，把 `-GameDir` 换成你的游戏目录：
      ```powershell
      powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "D:\Steam\steamapps\common\BlackMythWukong"
      ```
-   - 只想看它会往哪装、不实际复制，可加 `-DryRun`。
-5. **看脚本输出**：
-   - 通道 A 应显示 `Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo`；
-   - 通道 B 应显示 `Loader check: channel B - ShowInfo bundled CSharpLoader ...`；
-   - 如果报 `Unrecognized/mixed CSharpLoader`，说明前置没按上面 A 或 B 放对，或混了两套：**停下来回到对应通道检查 `version.dll` / `CSharpLoader`**，不要硬装。
-   - 看到 `Installed to: ...\CSharpLoader\Mods\BMWShapeBridge` 与 `...\ue4ss\Mods\BMWNativeObserver\Scripts` 即安装成功。脚本会先备份我们旧的同名文件。
-6. 启动游戏。按 **`Ctrl+Num1`** 开启判定检测（默认关），再按 **`Num2`** 显示闪身蓝框、**`Num3`** 显示攻击黄框。
-7. 自检：按 `F9` 应出现墨色面板，右下角是 **`v0.84`**；日志 `%LOCALAPPDATA%\b1\shape_bridge\bridge.log` 第一行附近应有 `init v0.84`、`SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll`、`SPEEDHACK loaded`。
+   - 只想先看安装位置、不实际复制，就在末尾加 `-DryRun`。
+6. 看屏幕上的输出：
+   - 方法一应显示 `Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo`。
+   - 方法二应显示 `Loader check: channel B - ShowInfo bundled CSharpLoader ...`。
+   - 如果显示 `Unrecognized/mixed CSharpLoader`，说明第 3 步的加载器没放对或混了两套：**回到第 3 步按方法一/方法二重放**，不要硬装。
+   - 看到 `Installed to: ...\CSharpLoader\Mods\BMWShapeBridge` 和 `...\ue4ss\Mods\BMWNativeObserver` 就是装好了。
+7. 启动游戏。按 **`Ctrl+Num1`** 开启检测（默认关），再按 **`Num2`** 蓝框、**`Num3`** 黄框。按 `F9` 应弹出面板，右下角写着 `v0.84`。
 
-> 本 Mod 不包含 UE4SS、CSharpLoader、ShowInfo、游戏本体或游戏资源。请在作者官方页面下载前置。
+**成功自检（可选）**：`Win+R` 输入 `%LOCALAPPDATA%\b1\shape_bridge` 回车，打开 `bridge.log`，最上面应有 `init v0.84`、`SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll`、`SPEEDHACK loaded`。
 
 ---
 
 ### 手动安装（不想用脚本时）
 
-先完成你选的通道 A 或 B。然后设 `<Game>` 为你的游戏目录，完全退出游戏。
+先完成第 2、3 步。然后完全退出游戏：
 
-1. 把 `dist\` 下的这些文件复制到 `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`：
-   - `BMWShapeBridge.dll`
-   - `BMWSpeed.dll`
-   - `sfx_on.wav`
-   - `sfx_off.wav`
-   - `menu_bg.jpg`（F9 面板背景）
-2. 把 `dist\main.lua` 复制（覆盖）到 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\Scripts\main.lua`。
-3. 打开 `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`，确保有一行：
-   ```text
-   BMWNativeObserver : 1
-   ```
-   没有就加在文件末尾，保存。
+1. 把 `dist\` 里的 `BMWShapeBridge.dll`、`BMWSpeed.dll`、`sfx_on.wav`、`sfx_off.wav`、`menu_bg.jpg` 复制到 `Win64\CSharpLoader\Mods\BMWShapeBridge\`（文件夹没有就新建）。
+2. 把 `dist\main.lua` 复制并覆盖到 `Win64\ue4ss\Mods\BMWNativeObserver\Scripts\main.lua`。
+3. 打开 `Win64\ue4ss\Mods\mods.txt`，确保有一行 `BMWNativeObserver : 1`，没有就加在末尾，保存。
 4. 启动游戏。
 
-### 卸载 BMWHitbox（不伤及其他 Mod / 加载器）
+### 卸载 BMWHitbox（不伤加载器/数显）
 
-1. 完全退出游戏。
-2. 删除 `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`。
-3. 删除 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\`（确认里面只有本 Mod 的文件）。
-4. 打开 `ue4ss\Mods\mods.txt`，删除 `BMWNativeObserver : 1` 这一行或改成 `BMWNativeObserver : 0`。
-5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\`（日志、预设）。
-6. **不要**为了卸载本 Mod 去删整个 `CSharpLoader\`、`ue4ss\` 或 `version.dll`——那会把数显/加载器/其它 Mod 一起删掉。要卸载数显，只移除 `CSharpLoader\Mods\ShowInfo`；要彻底移除某套加载器，先确认没有别的 C# Mod 还在用。
+1. 退出游戏。
+2. 删除 `Win64\CSharpLoader\Mods\BMWShapeBridge\` 整个文件夹。
+3. 删除 `Win64\ue4ss\Mods\BMWNativeObserver\` 整个文件夹。
+4. 打开 `Win64\ue4ss\Mods\mods.txt`，把 `BMWNativeObserver : 1` 改成 `BMWNativeObserver : 0`（或删掉这一行）。
+5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\` 清掉日志和预设。
+6. **不要**为了卸载我们去删 `CSharpLoader\`、`version.dll` 或 `ue4ss\` 整个文件夹——会把数显和加载器也删了。
 
 ---
-
 ## 功能
 
 - **闪身判定框（蓝色）**：`BANS_GSAttackWarnning` 的攻击预警形状，以及带真实闪身窗口的子弹/法术场 warning。
@@ -302,6 +288,28 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 4. 测完可删除 `monitor.on`；不删除时每次启动都会继续记录。
 
 开启监测会增加一点游戏线程轮询开销；只在排查缺框时使用。
+
+---
+
+## 兼容范围（进阶：装好后再看也行）
+
+实测时间 2026-12-24，游戏为 Steam 版 `1.0.21.23831`。**只有下面勾选的环境实测过：**
+
+| 环境 | 结果 |
+|---|---|
+| **方法一 / 通道 A**：官方上游 CSharpLoader **0.0.8 原包** + 本 Mod，不装数显 | ✅ 通过 |
+| **方法二 / 通道 B**：ShowInfo **`v2.0-dev.7`** 包自带 CSharpLoader + ShowInfo v2.0-dev.7 + 本 Mod | ✅ 通过（作者推荐的当前版本） |
+| **方法二 / 通道 B**：ShowInfo **`v2.0-dev.8`** 包自带 CSharpLoader + ShowInfo v2.0-dev.8 + 本 Mod | ✅ 通过（作者说新版游戏结算页有回归，建议优先 dev.7） |
+| ShowInfo `v2.0-dev.6` 及更早、`山月定制` | ❌ 不适配，别装 |
+| 一周年整合包 `v2.0-LZ-1stAnniv-dev.10.1.5` / `.10.1.0` / `.10.1` | ❌ 不支持（见下） |
+| 官方 CSharpLoader 0.0.6 / 0.0.7、其它加载器、把官方 0.0.8 与数显混用 | ❌ 未验证，别混；安装脚本会拦未识别/混装的加载器 |
+| 风灵月影等修改器 | 不做兼容；官方0.0.8 默认 JIT，不要同时开 |
+
+**为什么一周年整合包不支持**：它们不是纯数显，是在 ShowInfo 上又捆了 `BossRushV4`（加“自定义连战”菜单的那个连战 Mod）和一套新加载器。我们实测**完全不带 BMWHitbox**：`10.1.5` 继续游戏读档就崩；`10.1` 点自定义连战报游戏错误屏，还遇到启动引擎断言；`10.1.0` 点自定义连战只有音效没有界面/内容。它们是随包 BossRushV4 自己与当前游戏不兼容，不是缺前置，也不能靠本 Mod 修，所以不列支持。ShowInfo dev.10 纯显示本体 + 新加载器不带 BossRushV4 时本身可与本 Mod 共存，但官方整合包不推荐使用。
+
+**山月定制**也不是皮肤：它带特制 ShowInfo `v2.0-dev.9-se2`（改了显示数据/布局），并把无限生命、最大生命2000、棍势200、四灾抗性等练习功能预设成非默认值，同时捆的是同一套旧 BossRushV4；按作者/维护者决定不适配、不测试。
+
+**为什么不能随便换个 CSharpLoader**：它是承载所有 C# Mod 的宿主，版本/配置（是否 JIT、初始化时机、输入与热键、加载方式）会直接影响游戏和两个 Mod；两套包（官方0.0.8 vs ShowInfo自带重编版）的 `CSharpLoader` 文件并不相同，所以只能用上面两张已验证配套。详情不用玩家操心：`scripts/install.ps1` 会按 `version.dll` + `CSharpModBase.dll` 的 SHA-256 自动识别通道 A/B，混装或遇到不认识的加载器会直接拒绝并提示回安装步骤。
 
 ---
 
