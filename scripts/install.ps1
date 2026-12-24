@@ -55,7 +55,7 @@ if (-not (Test-Path $versionDll)) {
     throw "CSharpLoader is not installed (missing $versionDll). See README: choose channel A (official CSharpLoader 0.0.8) or channel B (ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader) first."
 }
 
-# v0.84: only two loader bundles were tested with this release.
+# v0.85: the loader compatibility is inherited unchanged from v0.84; only the HUD widget lifecycle was fixed.
 #   A clean   = official upstream czastack/B1CSharpLoader v0.0.8 release, NO ShowInfo
 #   B showinfo= CSharpLoader bundled in ShowInfo v2.0-dev.7 / v2.0-dev.8, ShowInfo may be present
 # Unknown/mixed loaders are refused so a user cannot silently land on an untested, crash-prone mix.
@@ -75,10 +75,10 @@ if ($SkipLoaderCheck) {
     if (Test-Path $showInfoDir) {
         throw 'Detected official CSharpLoader 0.0.8 together with CSharpLoader\Mods\ShowInfo. This mixed setup was NOT tested. Move the whole ShowInfo folder out (or switch to channel B: ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader), then run install.ps1 again.'
     }
-    Write-Host 'Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo (tested with v0.84).'
+    Write-Host 'Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo (tested with v0.84; v0.85 uses the same loader).'
 } elseif ($lane -eq 'B-showinfo') {
     if (Test-Path $showInfoDir) {
-        Write-Host 'Loader check: channel B - ShowInfo bundled CSharpLoader (v2.0-dev.7/dev.8 family) + ShowInfo present (tested with v0.84).'
+        Write-Host 'Loader check: channel B - ShowInfo bundled CSharpLoader (v2.0-dev.7/dev.8 family) + ShowInfo present (tested with v0.84; v0.85 uses the same loader).'
     } else {
         Write-Host 'Loader check: channel B loader (ShowInfo dev7/dev8 bundled CSharpLoader); ShowInfo itself is not installed. Tested family; keep it without official 0.0.8 mixed in.'
     }
@@ -87,8 +87,8 @@ if ($SkipLoaderCheck) {
 }
 
 if ($lane -eq 'A-clean' -and (Test-Path (Join-Path $csharpMods 'ShowInfo'))) { throw 'Unsupported mixed setup: official 0.0.8 + ShowInfo.' }
-if ($lane -eq 'A-clean' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). BMWHitbox v0.84 was tested alone or with ShowInfo dev7/dev8 only.' }
-if ($lane -eq 'B-showinfo' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). The 1stAnniv/山月 integrated packages are NOT supported by v0.84; use pure ShowInfo v2.0-dev.7/dev.8.' }
+if ($lane -eq 'A-clean' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). BMWHitbox was tested alone or with ShowInfo dev7/dev8 only.' }
+if ($lane -eq 'B-showinfo' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). The 1stAnniv/山月 integrated packages are NOT supported; use pure ShowInfo v2.0-dev.7/dev.8.' }
 
 $files = @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'main.lua', 'sfx_on.wav', 'sfx_off.wav', 'menu_bg.jpg')
 foreach ($f in $files) {

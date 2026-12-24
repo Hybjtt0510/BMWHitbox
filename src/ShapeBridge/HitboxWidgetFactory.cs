@@ -36,9 +36,13 @@ namespace BMWHitboxUIPrototype
         private static bool _frameGeoValid;
         private static readonly List<UBorder> _all = new List<UBorder>();
         private static readonly Stack<UBorder> _free = new Stack<UBorder>();
+        private static readonly Dictionary<IntPtr, long> _boxGeneration = new Dictionary<IntPtr, long>();
         private static int _created;
         private static FVector2D _canvasOffset;
         private static bool _hasCanvasOffset;
+        // 每次发现 HUD 换了新画布就递增。BMWShapeBridge 必须据此丢掉旧世代的 Binding，
+        // 否则旧 UBorder 被回收进新池后再复用，却从未 AddChildToCanvas 到新画布（不可见）。
+        private static long _generation;
         public static string CalibrationInfo = "";
 
         /// <summary>控件总数硬上限。超过后不再新建，宁可少画。</summary>
@@ -56,6 +60,7 @@ namespace BMWHitboxUIPrototype
         public static int CreatedCount { get { return _created; } }
         public static int FreeCount { get { return _free.Count; } }
         public static int LiveCount { get { return _created - _free.Count; } }
+        public static long Generation { get { return _generation; } }
 
         public static bool TryProject(UWorld world, FVector worldPos, out FVector2D screen)
         {
@@ -129,7 +134,9 @@ namespace BMWHitboxUIPrototype
             // 换画布/换关卡：旧控件全部作废，池子清空（不做 RemoveFromParent，交给 GC）
             _all.Clear();
             _free.Clear();
+            _boxGeneration.Clear();
             _created = 0;
+            _generation++;
             return canvas;
         }
 
@@ -205,7 +212,9 @@ namespace BMWHitboxUIPrototype
             while (_free.Count > 0 && box == null)
             {
                 UBorder cand = _free.Pop();
-                if (cand != null && cand.IsValidLowLevel()) box = cand;
+                // v0.85：只回收当前画布世代的控件。旧画布世代的控件即使 UObject
+                // 还没被回收也绝不能复用，否则 SetVisibility/位置都“写成功”但永远不会显示。
+                if (IsCurrentBox(cand)) box = cand;
             }
 
             if (box == null)
@@ -251,8 +260,22 @@ namespace BMWHitboxUIPrototype
                 slot0.SetAlignment(new FVector2D { mX = 0.5f, mY = 0.5f });
             }
             _all.Add(box);
+            try { _boxGeneration[box.GetAddress()] = _generation; } catch { }
             _created++;
             return box;
+        }
+
+        /// <summary>控件必须属于当前画布世代；仅 IsValidLowLevel 不代表它挂在当前 HUD 上。</summary>
+        private static bool IsCurrentBox(UBorder box)
+        {
+            if (box == null) return false;
+            try
+            {
+                if (!box.IsValidLowLevel()) return false;
+                long gen;
+                return _boxGeneration.TryGetValue(box.GetAddress(), out gen) && gen == _generation;
+            }
+            catch { return false; }
         }
 
         /// <summary>逐帧预创建隐藏控件放回池子，避免首组警告时在同一帧集中创建。</summary>
@@ -328,7 +351,10 @@ namespace BMWHitboxUIPrototype
             if (box == null) return;
             try { if (!box.IsValidLowLevel()) return; } catch { return; }
             try { box.SetVisibility(ESlateVisibility.Collapsed); } catch { }
-            if (_free.Count < WidgetLimit) _free.Push(box);
+            // v0.85：换代后旧 Binding 的清理路径可能走到这里；不属于当前画布的控件
+            // 不得放回复用池。BMWShapeBridge 在换代时会 ClearBindingsFast 直接丢引用。
+            if (IsCurrentBox(box) && _free.Count < WidgetLimit)
+                _free.Push(box);
         }
 
         private static FVector2D ToCanvas(UCanvasPanel canvas, FVector2D screen)

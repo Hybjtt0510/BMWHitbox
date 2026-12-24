@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.84"; } }
+        public string Version { get { return "0.85"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -150,6 +150,9 @@ namespace BMWShapeBridge
         private static bool _perfEnabled;
         private static UWorld _lastWorld;
         private static bool _canvasLostLogged;
+        // v0.85：UI 控件池的画布世代。HUD 重建后旧 Binding 的 UBorder 属于旧画布，
+        // 必须整批丢弃（不归还新池），随后由常规 warning/event 路径在新画布上重建。
+        private static long _widgetGeneration;
         private static DateTime _controlTime;
         private static volatile float _animScale = 1f;
         // v1.8.7：F9 可编辑的 Num1 / Ctrl+Num5 速度预设（Lua 写 control，C# 只读显示）
@@ -955,6 +958,7 @@ namespace BMWShapeBridge
             if (now - _prewarmWorldSince < 1000) return;
 
             UCanvasPanel canvas = HitboxWidgetFactory.GetCanvas(world);
+            CheckWidgetGeneration("prewarm");
             if (canvas == null)
             {
                 if (!_prewarmWaitLogged)
@@ -1217,6 +1221,7 @@ namespace BMWShapeBridge
                 ReadControl();
                 UpdatePauseSpeedReset(Environment.TickCount);
                 if (_worldLoading) return true;
+                SyncWidgetGeneration("tick");
                 UpdateDirectWarnings(Environment.TickCount);
                 TrackPerf();
                 UpdatePrewarm();
@@ -2623,6 +2628,7 @@ namespace BMWShapeBridge
                 }
                 return;
             }
+            CheckWidgetGeneration("bindings");
             _canvasLostLogged = false;
             if (Bindings.Count == 0)
             {
@@ -7715,6 +7721,42 @@ namespace BMWShapeBridge
             ClearDirectWarnState();
             _bindingCount = 0;
             _wantUpdates = false;
+        }
+
+        /// <summary>v0.85：画布换代时旧 Binding 仍指向旧 UBorder。先全丢引用（不调 Destroy，避免旧控件进新池），
+        /// 再让 UpdateDirectWarnings/事件路径在当前画布上重新建框。调用方须先 GetCanvas 触发换代。</summary>
+        private static void CheckWidgetGeneration(string where)
+        {
+            long gen = HitboxWidgetFactory.Generation;
+            if (gen == _widgetGeneration) return;
+            long old = _widgetGeneration;
+            _widgetGeneration = gen;
+            int oldBindings = Bindings.Count;
+            int oldProjectiles = Projectiles.Count;
+            if (oldBindings > 0 || oldProjectiles > 0)
+            {
+                Log("CANVAS REBUILD gen=" + old + "->" + gen + " at=" + where +
+                    " drop stale bindings=" + oldBindings + " projectiles=" + oldProjectiles +
+                    " pool=" + HitboxWidgetFactory.FreeCount);
+                ClearBindingsFast();
+            }
+            else
+            {
+                Log("CANVAS GENERATION gen=" + old + "->" + gen + " at=" + where + " pool reset");
+            }
+        }
+
+        private static void SyncWidgetGeneration(string where)
+        {
+            if (_lastWorld == null) return;
+            try
+            {
+                if (!_lastWorld.IsValidLowLevel()) return;
+                // GetCanvas 在旧画布失效/换新画布时会重置池并递增 Generation。
+                HitboxWidgetFactory.GetCanvas(_lastWorld);
+                CheckWidgetGeneration(where);
+            }
+            catch { }
         }
 
         private static void ClearBindings()

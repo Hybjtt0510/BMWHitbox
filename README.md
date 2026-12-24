@@ -1,6 +1,6 @@
 # BMWHitbox
 
-**《黑神话：悟空》判定框可视化 Mod · v0.84**
+**《黑神话：悟空》判定框可视化 Mod · v0.85**
 
 把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到画面上，并提供倍速、棍势、血量、无敌、霸体、识破/退寸等练习工具。
 
@@ -94,31 +94,42 @@
 
 ---
 
-## 第 4 步：安装 BMWHitbox v0.84
+## 第 4 步：安装 BMWHitbox v0.85
 
-1. **下载：** [BMWHitbox-v0.84.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.84/BMWHitbox-v0.84.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要点 GitHub 的 `Source code`。
-2. 把 `BMWHitbox-v0.84.zip` 解压到桌面或任意普通文件夹。解压后应能看到 `scripts`、`dist` 两个文件夹。
+1. **下载：** [BMWHitbox-v0.85.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.85/BMWHitbox-v0.85.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要点 GitHub 的 `Source code`。
+2. 把 `BMWHitbox-v0.85.zip` 解压到桌面或任意普通文件夹。解压后应能看到 `scripts`、`dist` 两个文件夹。
 3. **先退出游戏。**
-4. 打开解压后的文件夹，在文件夹空白处打开 PowerShell（Win11：右键→「在终端中打开」；Win10：`Shift`+右键→「在此处打开 PowerShell 窗口」；或按 `Ctrl+L` 输入 `powershell` 回车）。
-5. 粘入下面这行，按回车：
-
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
-   ```
-
-   - 找不到游戏路径时，把 `-GameDir` 换成你的游戏目录：
-     ```powershell
-     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "D:\Steam\steamapps\common\BlackMythWukong"
-     ```
-   - 只想先看安装位置、不实际复制，就在末尾加 `-DryRun`。
-6. 看屏幕上的输出：
+4. **最简单：双击解压后文件夹里的 `一键安装.bat`。** 会弹出一个黑色窗口，等它跑到停住（出现“按任意键继续”）。不要只双击 `scripts\install.ps1`，也不要在 `C:\Users\你的用户名>` 这种别的目录里直接抄命令。
+   - 如果双击后说没有权限/拒绝访问：右键 `一键安装.bat` →「以管理员身份运行」。
+   - 如果 Windows 弹出安全提醒：点「更多信息」→「仍要运行」（这是我们自己包里的脚本）。
+5. **看黑窗里的输出：**
    - 方法一应显示 `Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo`。
    - 方法二应显示 `Loader check: channel B - ShowInfo bundled CSharpLoader ...`。
    - 如果显示 `Unrecognized/mixed CSharpLoader`，说明第 3 步的加载器没放对或混了两套：**回到第 3 步按方法一/方法二重放**，不要硬装。
    - 看到 `Installed to: ...\CSharpLoader\Mods\BMWShapeBridge` 和 `...\ue4ss\Mods\BMWNativeObserver` 就是装好了。
-7. 启动游戏。按 **`Ctrl+Num1`** 开启检测（默认关），再按 **`Num2`** 蓝框、**`Num3`** 黄框。按 `F9` 应弹出面板，右下角写着 `v0.84`。
+   - 有红字报错就把整个黑窗截图发给作者，不要自己乱删加载器。
+6. 启动游戏。按 **`Ctrl+Num1`** 开启检测（默认关），再按 **`Num2`** 蓝框、**`Num3`** 黄框。按 `F9` 应弹出面板，右下角写着 `v0.85`。
 
-**成功自检（可选）**：`Win+R` 输入 `%LOCALAPPDATA%\b1\shape_bridge` 回车，打开 `bridge.log`，最上面应有 `init v0.84`、`SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll`、`SPEEDHACK loaded`。
+<details>
+<summary>一键安装.bat 打不开 / 想用 PowerShell 手动跑（点开）</summary>
+
+在解压后的文件夹空白处打开 PowerShell（Win11 右键→「在终端中打开」；Win10 `Shift`+右键→「在此处打开 PowerShell 窗口」；或按 `Ctrl+L` 输入 `powershell` 回车）。**确认提示符里是解压后的 BMWHitbox 文件夹**，再粘下面这行回车：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+找不到游戏时加 `-GameDir "你的游戏目录"`：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "E:\SteamLibrary\steamapps\common\BlackMythWukong"
+```
+
+只想先看装到哪、不实际复制，加 `-DryRun`。**如果你在 PowerShell 里看到的提示符是 `PS C:\Users\xxx>` 而不是解压出来的 BMWHitbox 文件夹，`.\scripts\install.ps1` 就会报“不存在”——那是跑错目录了，不是游戏的问题。** 先双击 `一键安装.bat` 最省事。
+
+</details>
+
+**成功自检（可选）**：`Win+R` 输入 `%LOCALAPPDATA%\b1\shape_bridge` 回车，打开 `bridge.log`，最上面应有 `init v0.85`、`SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll`、`SPEEDHACK loaded`。
 
 ---
 
@@ -156,6 +167,7 @@
 - **恢复正常攻击力**：F9 按钮或 `Num/`。内存里保存“首次编辑前原始 AtkBase”和“Mod 最后一次写入值”，恢复时用 `原始值 + (当前值 − 最后写入值)` 经游戏 setter 写回 `AtkBase`，既撤掉 Mod 写入，又保留编辑期间游戏自己让基础攻击发生的自然增减；不改 `AtkMul` / `DmgAddition`。
 - **方向键开关**：`↑` 识破/退寸必成功、`↓` 法术无冷却、`←` 翻滚必闪身、`→` 定身必瞬击。
 - **安全回速**：暂停、退出菜单或游戏线程长时间停顿时，自动把速度恢复到 1x；v0.84 同时修复了 `Num.` 在刚加速后复原不生效的问题。
+- **HUD 重建自愈（v0.85 新增）**：某些电脑/时机下游戏会重建 HUD 页面。旧版把上一张画布的线框放回复用池，之后虽然日志计数正常、属性也写成功，线框却画在已经作废的画布上，表现为“几乎不显示、偶尔才有且位置不对”。v0.85 给控件池按画布分世代：HUD 一换就丢弃旧世代绑定（不把旧控件放回复用池），让新的判定在当前画布上重建；复用前也校验控件属于当前世代。
 - **热键音效**：开关类热键有高/低音提示（需要 `sfx*.wav`）。
 - **BPOD 过滤 / 投射物分类 / 尺寸修正**：隐藏常驻且不造成伤害的 BPOD 巨大框；蓝黄按实际可触发闪身的来源分类；支持 `CustomShape(5)` 静态网格包围盒、投射物 sweep 门控、非伤害子弹过滤。
 - **事件与诊断日志**：记录 BANS、投射物、SkillEffect、形状/绑定、速度/帧间隔和精确窗口监测；`perf.on` / `diag.on` 按需开启。
@@ -257,7 +269,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ### 常见问题
 
-- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.84`、`JUDGE hooks installed`，且 `control.tsv` 里 `enabled=1`、`show_warn=1`、`show_dmg=1`。`init` 之后没有 `SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll` / `loaded` 说明加载器/路径不对（v0.84 专门修复了 Develop=1 时找不到 BMWSpeed.dll 的问题）。
+- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.85`、`JUDGE hooks installed`，且 `control.tsv` 里 `enabled=1`、`show_warn=1`、`show_dmg=1`。`init` 之后没有 `SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll` / `loaded` 说明加载器/路径不对（v0.84 专门修复了 Develop=1 时找不到 BMWSpeed.dll 的问题）。
 - **某一招没有闪身判定框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
 - **只有攻击判定框没有闪身判定框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
 - **某个下砸/踩脚没有闪身判定框**：部分 warning 的判定形状只有 `PD_` socket，这类 warning 已按判定形状处理。若仍有缺框，开启精确窗口监测后反馈日志。
@@ -305,6 +317,8 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 | 官方 CSharpLoader 0.0.6 / 0.0.7、其它加载器、把官方 0.0.8 与数显混用 | ❌ 未验证，别混；安装脚本会拦未识别/混装的加载器 |
 | 风灵月影等修改器 | 不做兼容；官方0.0.8 默认 JIT，不要同时开 |
 
+> v0.85 是对 HUD 重建生命周期的补丁，加载器通道不变；如果仍遇到框不显示/偶发错位，先更新到 v0.85，并附上 `bridge.log` 里 `CANVAS REBUILD`/`PREWARM`/`STAT` 行。
+
 **为什么一周年整合包不支持**：它们不是纯数显，是在 ShowInfo 上又捆了 `BossRushV4`（加“自定义连战”菜单的那个连战 Mod）和一套新加载器。我们实测**完全不带 BMWHitbox**：`10.1.5` 继续游戏读档就崩；`10.1` 点自定义连战报游戏错误屏，还遇到启动引擎断言；`10.1.0` 点自定义连战只有音效没有界面/内容。它们是随包 BossRushV4 自己与当前游戏不兼容，不是缺前置，也不能靠本 Mod 修，所以不列支持。ShowInfo dev.10 纯显示本体 + 新加载器不带 BossRushV4 时本身可与本 Mod 共存，但官方整合包不推荐使用。
 
 **山月定制**也不是皮肤：它带特制 ShowInfo `v2.0-dev.9-se2`（改了显示数据/布局），并把无限生命、最大生命2000、棍势200、四灾抗性等练习功能预设成非默认值，同时捆的是同一套旧 BossRushV4；按作者/维护者决定不适配、不测试。
@@ -315,7 +329,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ## 已知限制
 
-- 这是 **v0.84**，仅供学习、单机测试与个人调试；请先备份存档。
+- 这是 **v0.85**，仅供学习、单机测试与个人调试；请先备份存档。
 - `↑` 识破/退寸为测试功能：成功时化解伤害、HP 不变；未成功时会按游戏伤害真实扣血，当前版本不会回补。请在可接受风险下使用。
 - `↓` 法术无冷却只清零技能剩余冷却，不减少蓝耗、气力、棍势消耗，也不改变动作时长。
 - 游戏更新后反射字段、类名或资产结构可能变化，本 Mod 可能失效或崩溃；这类问题需要重新适配。
@@ -329,7 +343,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 - 速度操作会改变游戏逻辑时间。不要在需要正常计时、联机或其它不希望改变时间的场景中使用。
 - **寅虎是切磋，不是生死战**：把“当前血量”/`Num*` 改到残血后去打寅虎，会被**游戏自身的切磋规则**直接判挑战失败（不是本 Mod 改动战败逻辑）。练习寅虎时不要把血量设到残血。
 - 与其它 C#/UMG Mod（尤其实时信息面板、调试面板）同时使用时，资源与游戏线程开销会叠加；遇到闪退/卡顿请先用最小 Mod 集复现。
-- **v0.84 只验证了两条通道**：A = 官方上游 CSharpLoader 0.0.8 原包 + 只装本 Mod（不装 ShowInfo）；B = ShowInfo v2.0-dev.7 或 v2.0-dev.8 自带 CSharpLoader + 对应 ShowInfo + 本 Mod。其它加载器/混装未验证。一周年 `10.1 / 10.1.0 / 10.1.5` 整合包（随包 BossRushV4 自身崩/空壳）、山月定制、ShowInfo dev.6 及以下均不适配。
+- **v0.85 沿用 v0.84 验证的两条通道**：A = 官方上游 CSharpLoader 0.0.8 原包 + 只装本 Mod（不装 ShowInfo）；B = ShowInfo v2.0-dev.7 或 v2.0-dev.8 自带 CSharpLoader + 对应 ShowInfo + 本 Mod。其它加载器/混装未验证。一周年 `10.1 / 10.1.0 / 10.1.5` 整合包（随包 BossRushV4 自身崩/空壳）、山月定制、ShowInfo dev.6 及以下均不适配。
 - 本 Mod 需要与游戏版本匹配的加载器；加载器或游戏更新后不保证直接兼容。
 - 与风灵月影等修改器没有专门的兼容适配；官方 0.0.8 默认 JIT，尤其不要混用。
 
@@ -337,7 +351,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ## 反馈问题时请附上
 
-- 版本号（应看到 `init v0.84`）。
+- 版本号（应看到 `init v0.85`）。
 - 发生了哪些招式/阶段，闪身判定框还是攻击判定框缺失。
 - 新功能（无敌/霸体/方向键开关）的问题请说明对应热键和是否已打开。
 - `bridge.log` 相关时间段（可附完整文件）以及 `events.tsv.lua.log`。
@@ -349,6 +363,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 ## 目录
 
 ```text
+一键安装.bat       双击即可运行 scripts\install.ps1（推荐新手）
 src/ShapeBridge/    C# Mod、Lua 脚本（构建产物由脚本生成）
 src/Speed/          QPC 速度钩子原生代码
 src/VerifyBindings/ 部署前托管方法预检工具

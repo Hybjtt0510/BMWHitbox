@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.84**（内部迭代号为 1.12.16）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.85**（内部迭代号为 1.12.17）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -84,7 +84,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - **↑ 识破/退寸（`judge_up`）**：同一键负责劈棍破棍式与戳棍退寸，只在 `ComboA_z_01`（含 `_weak`）/ `combob_z_01`（含 `qiang_combob_z_01`）切手重棍起点触发；按游戏时间 0.1s 后发一次自伤事件，0.2s 后结束。优先走 `BUS_EventCollectionCS.Evt_TriggerNormalDamageEvent`，delegate 为空时直接反射调用玩家的 `BUS_BeAttackedComp.OnHandleNormalDamageEffect`（`DmgReason=Skill(2)`，EffectID 20280704）。成功时日志 `immediate has288=1`、HP 不变；失败时 `HP DROPPED` 且真实扣血。**不要回补/限幅 HP**；0.2s 黄框只是视觉提示，不是弹射物/碰撞体。不要恢复 Buff 287/288、PreHR、`TriggerEffectToTarget` 等已否决路径。
 - **↓ 法术无冷却（`spell_nocd`）**：每游戏帧遍历 `BUS_SkillInstsCompSvr.SkillInstsData`（后备 `BUS_SkillInstsComp`），把 `SkillCanCastCooldownRemainingTime` 中 >0 的项清零，必要时把 `BeginCalcSkillPreCDTime` 置 -1；日志 `SPELLNOCD hooked ...` / `zeroed remaining cooldown entries=...`。`CancelSkillCD(33)` 只让检查函数放行、实际仍冷却，已废弃。
 
-### 2.2 F9 菜单（v0.84 / 内部 v1.12.16）
+### 2.2 F9 菜单（v0.85 / 内部 v1.12.17）
 
 - 面板 1320×920，水墨背景 `menu_bg.jpg`（Mod 目录或 `%LOCALAPPDATA%\b1\shape_bridge\`；缺失回退纯色渐变）。
 - 左块从上到下：判定框（检测总开关 / 闪身判定框 / 攻击判定框 / BPOD 身体框，4 个可点按钮）→ 数值调节（当前棍势 / 基础攻击 / 当前血量）→ 时间流速 → 状态开关（满棍势 / 无敌 / 霸体 / 恢复正常攻击力）；右块快捷键按方向键 / Num / Ctrl 分组。
@@ -116,6 +116,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 - 只在游戏线程创建 UMG；不要在战斗已开始的首帧一次创建成百上千控件。当前通过预先创建 6000 个隐藏控件池（1500 条线 × 4 层）、约 8 个/帧来移除首帧卡顿。
 - 控件池必须有归还路径；`WIDGET FAIL`/`WARN LIMIT` 的日志路径不能删除。
+- **v0.85 HUD 重建生命周期（真实远程复现，改动核心）**：同一 `UWorld` 下游戏的 HUD page 2 可能被重建很多次（远程日志一次会话 `PREWARM start … widgets=0` 至少10次），旧 `UCanvasPanel` 失效后 `HitboxWidgetFactory.GetCanvas` 会清池并 `_created=0`，随后重新预建6000。v0.84 及以前**只清了工厂池，没有清 `BMWShapeBridge.Bindings`/`Projectiles`**：旧 Binding 仍指向旧画布上的 `UBorder`，日志 `wFail=0`、`SHAPE/DIRECTWARN` 都正常却看不见；旧 Binding 被 `RemoveAt→Destroy` 时还把旧 UBorder 压入新 `_free`，`CreateBoxColored` 只改属性不再 `AddChildToCanvas`，于是“偶有框、位置不对”。v0.85 约束：每个池有 `Generation`（每次重置池++）；`_boxGeneration` 记录每个 UBorder 的世代，`CreateBoxColored` 弹池和 `Destroy` 归还都必须 `IsCurrentBox`（低层有效且世代==当前）；`BMWShapeBridge._widgetGeneration` 同步：tick开头/预暖/BeginFrame 后 `CheckWidgetGeneration`，世代变化时 `CANVAS REBUILD gen=A->B at=… drop stale bindings=N projectiles=M pool=…` 并 **`ClearBindingsFast()` 而非 RemoveAt/Destroy**（旧控件绝不归还新池），随后 `UpdateDirectWarnings` 的轮询在同 tick/下一tick 重建当前活跃 warning；事件驱动的 damage/projectile 后续新事件重建。不要改回“只重置工厂池、Bindings原样留着”，也不要让旧世代控件进入新池。
 - `MAX_BINDINGS=1500`，蓝 warning 满容量时淘汰黄 damage；黄线不能占满容量把蓝线静默挤掉。单 Notify 上限 `MAX_WARN_SHAPES_PER_NOTIFY=16`、`MAX_SWEEP_SHAPES_PER_NOTIFY=16`，超过要打 `WARN SHAPE TRUNC`/`SWEEP SHAPE TRUNC`。
 - UMG 画布来自 `GSE.GSUI.GSUI.UIMgr.FindUIPage(world, 2).MainCon`；缓存前要校验 world 和 canvas 仍有效。
 
@@ -135,6 +136,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 不修改 CSharpLoader 或 UE4SS 本体；本 Mod 的目录是 `CSharpLoader\Mods\BMWShapeBridge` 与 `ue4ss\Mods\BMWNativeObserver\Scripts`。
 - UE4SS 必须在 `ue4ss\Mods\mods.txt` 里启用 `BMWNativeObserver : 1`；CSharpLoader 需要对应 DLL。
 - 安装/替换前退出游戏；启动后再替换 DLL 不能热更新，且可能崩溃/锁文件。
+- `一键安装.bat` 用 `%~dp0scripts\install.ps1` 按脚本自身位置调用安装器，不依赖玩家当前在哪个目录；README 以双击它为主，PowerShell 相对路径仅作备用（从 `C:\Users\xxx` 直接抄 `.\scripts\install.ps1` 会找不到文件）。
 - 用户同时开其它 UMG/性能类 C# Mod 时的卡死风险会叠加；排查时使用最小 Mod 集。
 - **v0.84 只支持两条实测通道**（`scripts/install.ps1` 会按 `version.dll`+`CSharpModBase.dll` SHA256 识别并拒绝未知/混装）：
   - **A 纯净版**：官方上游 `czastack/B1CSharpLoader` v0.0.8 原包（`version.dll` 7AF04FB8…、`CSharpModBase` F057030A…、`CSharpManager` 49F929B8…，默认 `Develop=1 Console=1 EnableJit=1`，可能弹控制台）+ 只装我们；**不装 ShowInfo**。v0.84 实测通过（无我方异常；唯一“寅虎残血自动战败”是游戏机制）。
@@ -159,7 +161,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.84`、`SPEEDHACK dll=<path>`、`SPEEDHACK loaded`；开启检测后看 `JUDGE hooks installed`。不是 1x 才需要 install。
+1. 看启动日志：`init v0.85`、`SPEEDHACK dll=<path>`、`SPEEDHACK loaded`；开启检测后看 `JUDGE hooks installed`。不是 1x 才需要 install。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -209,7 +211,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.84` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.85` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -226,6 +228,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - F9 首开残帧已修（v1.12.8 用户确认）：显示前用 DWM cloak 整窗暂隐，显示/刷新读数后用 `RedrawWindow(RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN)` 同步绘制父子控件，再解除 cloak；菜单线程启动时预热一次 GDI+。不要简化回只 `ShowWindow`。
 - v1.12.8 黄眉显示修复：容量 1500 / 预热 6000 / sweep 上限 16；`MF_LYS_HuangMei_03_B1305` 电裂缝不被蓝预警淘汰且去重；`75xiao/45xiao1` 的 Root r99999 与 `Ct_02` r6000 定向放行；`JinShen` 金身状态场不画。不要用全局取消 Root 过滤或淘汰规则来替代。
 - v0.84 实测排错记录：0.82 的恢复攻击力靠 `Evt_AttrRefreshReq` 不生效；0.83 在新加载器 Develop=1 下 NativeSpeed 找不到 DLL、fallback 复位被节流；0.84 已修并实机回归。不要回退这些修复。
+- v0.85 实测背景：远程 Windows 玩家反馈“其他功能成功、框几乎不显示、偶尔有且位置不对”，三核心文件 SHA-256 与0.84一致；日志大量 `SHAPE/DIRECTWARN`、`wFail=0/warnDrop=0/skipped=0` 但 `PREWARM start widgets=0`反复出现，`STAT bindings=240 widgets=960`后再次重建。确认是旧世代控件被错当新画布可用；修复见 §3.1。该类问题只在 HUD 实际重建且旧 Binding 未清零的机器/时机暴露，普通本机回归可能不复现，必须用受影响机日志的 `CANVAS REBUILD`、`PREWARM`、`STAT bindings/widgets` 验证。
 - v1.11.0 的 `ImmueStiff(17)` 霸体和 F9 的 Esc 关闭保留；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
 - 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`SPEEDHACK dll/loaded`、`JUDGE hooks installed` 和 `SHAPE` 是否仍然出现。
