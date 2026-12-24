@@ -34,6 +34,10 @@ namespace BMWHitboxUIPrototype
         private static FGeometry _frameGeo;
         private static bool _frameActive;
         private static bool _frameGeoValid;
+        private static FVector _frameCamLoc;
+        private static FVector _frameCamFwd;
+        private static bool _frameCamValid;
+        private const float NearClip = 5.0f;
         private static readonly List<UBorder> _all = new List<UBorder>();
         private static readonly Stack<UBorder> _free = new Stack<UBorder>();
         private static readonly Dictionary<IntPtr, long> _boxGeneration = new Dictionary<IntPtr, long>();
@@ -73,23 +77,114 @@ namespace BMWHitboxUIPrototype
             return pc.ProjectWorldLocationToScreen(worldPos, out screen, false);
         }
 
-        public static bool ProjectToCanvas(UWorld world, FVector worldPos, out FVector2D local)
+        private static bool TryScreenToCanvas(UWorld world, FVector2D screen, out FVector2D local)
         {
             local = default(FVector2D);
-            FVector2D screen;
-            if (!TryProject(world, worldPos, out screen)) return false;
             if (_frameActive && _frameGeoValid && _frameWorld != null && SameWorld(_frameWorld, world))
             {
                 try
                 {
-                    local = USlateLibrary.AbsoluteToLocal(_frameGeo, screen);
+                    // v0.851：ProjectWorldLocationToScreen 给的是视口局部像素；Slate 的 AbsoluteToLocal
+                    // 要的是应用/桌面绝对坐标。必须走 ScreenToWidgetLocal 做 视口像素 + 窗口位置 -> 绝对 -> 画布局部，
+                    // 不能把视口像素直接喂 AbsoluteToLocal（多屏/窗口有偏移时整类框都会算到屏幕外）。
+                    USlateLibrary.ScreenToWidgetLocal(world, _frameGeo, screen, out local, false);
                     return true;
                 }
                 catch { }
             }
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return false;
-            local = ToCanvas(canvas, screen);
+            local = ToCanvas(world, canvas, screen);
+            return true;
+        }
+
+        public static bool ProjectToCanvas(UWorld world, FVector worldPos, out FVector2D local)
+        {
+            local = default(FVector2D);
+            FVector2D screen;
+            if (!TryProject(world, worldPos, out screen)) return false;
+            return TryScreenToCanvas(world, screen, out local);
+        }
+
+        private static float DotFromCamera(FVector p, FVector cam, FVector fwd)
+        {
+            return (float)((p.mX - cam.mX) * fwd.mX + (p.mY - cam.mY) * fwd.mY + (p.mZ - cam.mZ) * fwd.mZ);
+        }
+
+        private static FVector LerpVec(FVector a, FVector b, float t)
+        {
+            return new FVector
+            {
+                mX = a.mX + (b.mX - a.mX) * t,
+                mY = a.mY + (b.mY - a.mY) * t,
+                mZ = a.mZ + (b.mZ - a.mZ) * t
+            };
+        }
+
+        private static bool GetCameraInfo(UWorld world, out FVector cam, out FVector fwd)
+        {
+            cam = default(FVector);
+            fwd = default(FVector);
+            try
+            {
+                if (_frameActive && _frameCamValid && _frameWorld != null && SameWorld(_frameWorld, world))
+                {
+                    cam = _frameCamLoc;
+                    fwd = _frameCamFwd;
+                    return true;
+                }
+                APlayerController pc = _framePc;
+                if (!(_frameActive && _frameWorld != null && SameWorld(_frameWorld, world))) pc = null;
+                if (pc == null) pc = UGameplayStatics.GetPlayerController(world, 0);
+                if (pc == null) return false;
+                APlayerCameraManager pcm = pc.PlayerCameraManager;
+                if (pcm == null) return false;
+                cam = pcm.GetCameraLocation();
+                fwd = UMathLibrary.GetForwardVector(pcm.GetCameraRotation());
+                float len = (float)Math.Sqrt(fwd.mX * fwd.mX + fwd.mY * fwd.mY + fwd.mZ * fwd.mZ);
+                if (len < 0.0001f) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>v0.851：两端分别按相机近裁剪面裁段后再投影。旧代码任一端在镜头后就整条隐藏，
+        /// 大判定体/贴身判定/跨越相机平面的线会整批消失。返回 true 时 a/b 已是在当前画布局部坐标的一端。</summary>
+        public static bool ProjectSegmentToCanvas(UWorld world, FVector pa, FVector pb, out FVector2D a, out FVector2D b)
+        {
+            a = default(FVector2D);
+            b = default(FVector2D);
+            if (world == null) return false;
+            FVector cam, fwd;
+            bool haveCam = GetCameraInfo(world, out cam, out fwd);
+            if (haveCam)
+            {
+                float da = DotFromCamera(pa, cam, fwd);
+                float db = DotFromCamera(pb, cam, fwd);
+                if (da < NearClip && db < NearClip) return false;
+                if (da < NearClip)
+                {
+                    float t = (NearClip - da) / (db - da);
+                    pa = LerpVec(pa, pb, t);
+                    da = NearClip;
+                }
+                else if (db < NearClip)
+                {
+                    float t = (NearClip - db) / (da - db);
+                    pb = LerpVec(pb, pa, t);
+                    db = NearClip;
+                }
+            }
+            APlayerController pc = null;
+            if (_frameActive && _frameWorld != null && SameWorld(_frameWorld, world)) pc = _framePc;
+            if (pc == null) pc = UGameplayStatics.GetPlayerController(world, 0);
+            if (pc == null) return false;
+            FVector2D sa = default(FVector2D), sb = default(FVector2D);
+            bool oka = false, okb = false;
+            try { oka = pc.ProjectWorldLocationToScreen(pa, out sa, false); } catch { }
+            try { okb = pc.ProjectWorldLocationToScreen(pb, out sb, false); } catch { }
+            if (!oka || !okb) return false;
+            if (!TryScreenToCanvas(world, sa, out a) || !TryScreenToCanvas(world, sb, out b)) return false;
             return true;
         }
 
@@ -125,8 +220,12 @@ namespace BMWHitboxUIPrototype
                         FVector2D l0 = USlateLibrary.AbsoluteToLocal(geo, new FVector2D { mX = 0, mY = 0 });
                         _canvasOffset = l0;
                         _hasCanvasOffset = true;
+                        FVector2D ls = USlateLibrary.GetLocalSize(geo);
+                        FVector2D absSize = USlateLibrary.GetAbsoluteSize(geo);
                         CalibrationInfo = "vp=" + vx + "x" + vy +
-                            " originLocal=" + (int)l0.mX + "," + (int)l0.mY;
+                            " originLocal=" + (int)l0.mX + "," + (int)l0.mY +
+                            " localSize=" + (int)ls.mX + "x" + (int)ls.mY +
+                            " absSize=" + (int)absSize.mX + "x" + (int)absSize.mY;
                     }
                 }
             }
@@ -151,6 +250,7 @@ namespace BMWHitboxUIPrototype
             _frameWorld = null;
             _framePc = null;
             _frameCanvas = null;
+            _frameCamValid = false;
             if (world == null) return false;
             APlayerController pc = null;
             try { pc = UGameplayStatics.GetPlayerController(world, 0); } catch { }
@@ -165,6 +265,20 @@ namespace BMWHitboxUIPrototype
                 _frameGeoValid = true;
             }
             catch { }
+            try
+            {
+                if (pc != null)
+                {
+                    APlayerCameraManager pcm = pc.PlayerCameraManager;
+                    if (pcm != null)
+                    {
+                        _frameCamLoc = pcm.GetCameraLocation();
+                        _frameCamFwd = UMathLibrary.GetForwardVector(pcm.GetCameraRotation());
+                        _frameCamValid = true;
+                    }
+                }
+            }
+            catch { _frameCamValid = false; }
             _frameActive = true;
             return true;
         }
@@ -188,8 +302,8 @@ namespace BMWHitboxUIPrototype
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return null;
 
-            FVector2D a = ToCanvas(canvas, new FVector2D { mX = x1, mY = y1 });
-            FVector2D b = ToCanvas(canvas, new FVector2D { mX = x2, mY = y2 });
+            FVector2D a = ToCanvas(world, canvas, new FVector2D { mX = x1, mY = y1 });
+            FVector2D b = ToCanvas(world, canvas, new FVector2D { mX = x2, mY = y2 });
             float dx2 = (float)(b.mX - a.mX);
             float dy2 = (float)(b.mY - a.mY);
             float len2 = (float)Math.Sqrt(dx2 * dx2 + dy2 * dy2);
@@ -306,7 +420,7 @@ namespace BMWHitboxUIPrototype
             if (!TryProject(world, worldPos, out screen)) return null;
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return null;
-            FVector2D local = ToCanvas(canvas, screen);
+            FVector2D local = ToCanvas(world, canvas, screen);
             return CreateCircleColored(canvas, (float)local.mX, (float)local.mY, w, h, color);
         }
 
@@ -316,7 +430,7 @@ namespace BMWHitboxUIPrototype
             if (!TryProject(world, worldPos, out screen)) return null;
             UCanvasPanel canvas = GetCanvas(world);
             if (canvas == null) return null;
-            FVector2D local = ToCanvas(canvas, screen);
+            FVector2D local = ToCanvas(world, canvas, screen);
             return CreateBoxColored(canvas, (float)local.mX, (float)local.mY, w, h, color);
         }
 
@@ -357,13 +471,16 @@ namespace BMWHitboxUIPrototype
                 _free.Push(box);
         }
 
-        private static FVector2D ToCanvas(UCanvasPanel canvas, FVector2D screen)
+        private static FVector2D ToCanvas(UWorld world, UCanvasPanel canvas, FVector2D screen)
         {
             try
             {
-                // 关键：屏幕坐标 -> 画布局部坐标。AbsoluteToLocal 会同时处理
-                // 画布原点和缩放（例如 3440 设计宽度缩到 2560 输出）。
-                return USlateLibrary.AbsoluteToLocal(canvas.GetCachedGeometry(), screen);
+                // v0.851：ScreenToWidgetLocal 做的是 [视口像素 -> 桌面绝对 -> 画布局部]，
+                // 会正确处理副屏负坐标/窗口偏移/画布缩放。旧的 AbsoluteToLocal(screen) 仅在
+                // 单屏原点(0,0)且缩放1时碰巧正确，多屏时会把所有框整体平移到屏幕外。
+                FVector2D local;
+                USlateLibrary.ScreenToWidgetLocal(world, canvas.GetCachedGeometry(), screen, out local, false);
+                return local;
             }
             catch
             {

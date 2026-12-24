@@ -3,7 +3,7 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ============================================
-echo  BMWHitbox v0.85 - one click installer
+echo  BMWHitbox v0.851 - one click installer
 echo  Keep this window open until it stops.
 echo ============================================
 echo.

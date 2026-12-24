@@ -55,7 +55,7 @@ if (-not (Test-Path $versionDll)) {
     throw "CSharpLoader is not installed (missing $versionDll). See README: choose channel A (official CSharpLoader 0.0.8) or channel B (ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader) first."
 }
 
-# v0.85: the loader compatibility is inherited unchanged from v0.84; only the HUD widget lifecycle was fixed.
+# v0.851: loader compatibility stays unchanged from v0.84/v0.85; HUD generation + projection/near-clip bugfixes only.
 #   A clean   = official upstream czastack/B1CSharpLoader v0.0.8 release, NO ShowInfo
 #   B showinfo= CSharpLoader bundled in ShowInfo v2.0-dev.7 / v2.0-dev.8, ShowInfo may be present
 # Unknown/mixed loaders are refused so a user cannot silently land on an untested, crash-prone mix.
@@ -75,12 +75,12 @@ if ($SkipLoaderCheck) {
     if (Test-Path $showInfoDir) {
         throw 'Detected official CSharpLoader 0.0.8 together with CSharpLoader\Mods\ShowInfo. This mixed setup was NOT tested. Move the whole ShowInfo folder out (or switch to channel B: ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader), then run install.ps1 again.'
     }
-    Write-Host 'Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo (tested with v0.84; v0.85 uses the same loader).'
+    Write-Host 'Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo (tested with v0.84; v0.851 uses the same loader).'
 } elseif ($lane -eq 'B-showinfo') {
     if (Test-Path $showInfoDir) {
-        Write-Host 'Loader check: channel B - ShowInfo bundled CSharpLoader (v2.0-dev.7/dev.8 family) + ShowInfo present (tested with v0.84; v0.85 uses the same loader).'
+        Write-Host 'Loader check: channel B - ShowInfo bundled CSharpLoader (v2.0-dev.7/dev.8 family) + ShowInfo present (tested with v0.84; v0.851 uses the same loader).'
     } else {
-        Write-Host 'Loader check: channel B loader (ShowInfo dev7/dev8 bundled CSharpLoader); ShowInfo itself is not installed. Tested family; keep it without official 0.0.8 mixed in.'
+        Write-Host 'Loader check: channel B loader (ShowInfo dev7/dev8 bundled CSharpLoader); ShowInfo itself is not installed. Tested family; keep it without official 0.0.8 mixed in. v0.851 uses the same loader.'
     }
 } else {
     throw ('Unrecognized/mixed CSharpLoader. Only channel A (official upstream 0.0.8, no ShowInfo) and channel B (ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader) were tested. version.dll SHA256=' + $versionHash + ' CSharpModBase.dll SHA256=' + $modBaseHash + '. Follow README to replace the loader; do not mix packages. (Advanced: -SkipLoaderCheck only if you accept an untested setup.)')

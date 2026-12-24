@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.85"; } }
+        public string Version { get { return "0.851"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -2741,8 +2741,8 @@ namespace BMWShapeBridge
                 if (world == null) continue;
 
                 FVector2D a, e;
-                if (!HitboxWidgetFactory.ProjectToCanvas(world, pa, out a) ||
-                    !HitboxWidgetFactory.ProjectToCanvas(world, pb, out e))
+                // v0.851：整段一起投影并在相机近裁剪面裁段；只有真实在镜头后且没有可见交段时才隐藏。
+                if (!HitboxWidgetFactory.ProjectSegmentToCanvas(world, pa, pb, out a, out e))
                 {
                     SetVisible(b, false);
                     continue;
@@ -3988,9 +3988,8 @@ namespace BMWShapeBridge
                 }
             }
             FVector2D a, e;
-            bool okA = HitboxWidgetFactory.ProjectToCanvas(world, pa, out a);
-            bool okB = HitboxWidgetFactory.ProjectToCanvas(world, pb, out e);
-            if (!okA || !okB)
+            bool segVisible = HitboxWidgetFactory.ProjectSegmentToCanvas(world, pa, pb, out a, out e);
+            if (!segVisible)
             {
                 // 出生在屏幕外也要先建控件；UpdateBindings 会在进入视野后显示。
                 a = new FVector2D { mX = 0, mY = 0 };
