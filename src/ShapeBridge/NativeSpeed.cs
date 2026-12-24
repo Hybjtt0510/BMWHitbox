@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -40,19 +42,81 @@ namespace BMWShapeBridge
         /// <summary>已安装并对非 1x 速度可用。</summary>
         public static bool Ok { get { return _ok; } }
 
+        /// <summary>
+        /// 找同目录的 BMWSpeed.dll。
+        /// v0.84：新版官方 CSharpLoader 在 Develop=1 时把 Mod 程序集按字节加载，Assembly.Location 为空，
+        /// 直接 Path.GetDirectoryName("") 会抛 ArgumentException，导致整个倍速功能退回到很不可靠的 dilation 兜底。
+        /// Assembly.Location 只在非空时才用；无论它是否可用，都从游戏 exe 所在目录 / AppDomain.BaseDirectory
+        /// 尝试 CSharpLoader\Mods\&lt;程序集名&gt;\BMWSpeed.dll，并保留 CodeBase 路径作候选。
+        /// </summary>
+        private static string FindSpeedDll()
+        {
+            string asmName = typeof(NativeSpeed).Assembly.GetName().Name;
+            List<string> candidates = new List<string>();
+            try
+            {
+                string loc = typeof(NativeSpeed).Assembly.Location;
+                if (!string.IsNullOrEmpty(loc))
+                {
+                    string d = Path.GetDirectoryName(loc);
+                    if (!string.IsNullOrEmpty(d)) candidates.Add(Path.Combine(d, "BMWSpeed.dll"));
+                }
+            }
+            catch { }
+            try
+            {
+                string cb = typeof(NativeSpeed).Assembly.CodeBase;
+                if (!string.IsNullOrEmpty(cb))
+                {
+                    Uri u = new Uri(cb);
+                    if (u.IsFile)
+                    {
+                        string d = Path.GetDirectoryName(u.LocalPath);
+                        if (!string.IsNullOrEmpty(d)) candidates.Add(Path.Combine(d, "BMWSpeed.dll"));
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                string d = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
+                if (!string.IsNullOrEmpty(d))
+                {
+                    candidates.Add(Path.Combine(d, "CSharpLoader", "Mods", asmName, "BMWSpeed.dll"));
+                    candidates.Add(Path.Combine(d, "CSharpLoader", "Mods", "BMWShapeBridge", "BMWSpeed.dll"));
+                }
+            }
+            catch { }
+            try
+            {
+                string d = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.IsNullOrEmpty(d))
+                {
+                    candidates.Add(Path.Combine(d, "CSharpLoader", "Mods", asmName, "BMWSpeed.dll"));
+                    candidates.Add(Path.Combine(d, "CSharpLoader", "Mods", "BMWShapeBridge", "BMWSpeed.dll"));
+                }
+            }
+            catch { }
+            foreach (string cand in candidates)
+            {
+                try { if (File.Exists(cand)) return cand; } catch { }
+            }
+            return null;
+        }
+
         public static bool Init(Action<string> log)
         {
             if (_tried) return _ready;
             _tried = true;
             try
             {
-                string dir = Path.GetDirectoryName(typeof(NativeSpeed).Assembly.Location);
-                string path = Path.Combine(dir, "BMWSpeed.dll");
-                if (!File.Exists(path))
+                string path = FindSpeedDll();
+                if (string.IsNullOrEmpty(path))
                 {
-                    log("SPEEDHACK missing " + path);
+                    log("SPEEDHACK missing BMWSpeed.dll (searched Assembly.Location, CodeBase, game dir CSharpLoader\\Mods\\BMWShapeBridge, BaseDirectory)");
                     return false;
                 }
+                log("SPEEDHACK dll=" + path);
                 _module = LoadLibraryW(path);
                 if (_module == IntPtr.Zero)
                 {

@@ -1,6 +1,7 @@
 param(
     [string]$GameDir = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SkipLoaderCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,9 +50,45 @@ $csharpMods = Join-Path $csharpRoot 'Mods'
 $ue4ssMods = Join-Path $ue4ssRoot 'Mods'
 if (-not (Test-Path $csharpMods)) { throw "CSharpLoader is not installed (missing $csharpMods)." }
 if (-not (Test-Path $ue4ssMods)) { throw "UE4SS is not installed (missing $ue4ssMods)." }
-if (-not (Test-Path (Join-Path $win64 'version.dll'))) {
-    Write-Warning 'version.dll is not present in Win64. CSharpLoader may not load until its injector is installed.'
+$versionDll = Join-Path $win64 'version.dll'
+if (-not (Test-Path $versionDll)) {
+    throw "CSharpLoader is not installed (missing $versionDll). See README: choose channel A (official CSharpLoader 0.0.8) or channel B (ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader) first."
 }
+
+# v0.84: only two loader bundles were tested with this release.
+#   A clean   = official upstream czastack/B1CSharpLoader v0.0.8 release, NO ShowInfo
+#   B showinfo= CSharpLoader bundled in ShowInfo v2.0-dev.7 / v2.0-dev.8, ShowInfo may be present
+# Unknown/mixed loaders are refused so a user cannot silently land on an untested, crash-prone mix.
+$versionHash = (Get-FileHash -LiteralPath $versionDll -Algorithm SHA256).Hash.ToUpperInvariant()
+$modBasePath = Join-Path $csharpRoot 'CSharpModBase.dll'
+$modBaseHash = if (Test-Path $modBasePath) { (Get-FileHash -LiteralPath $modBasePath -Algorithm SHA256).Hash.ToUpperInvariant() } else { '' }
+$showInfoDir = Join-Path $csharpMods 'ShowInfo'
+$lane = ''
+if ($versionHash -eq '7AF04FB8B356B6089F1CF9EB84654633B9BAA04A5F69C5F8F603A12227C6A4F5' -and $modBaseHash -eq 'F057030A3B3DC4EF4C8B38FA947FFA92B2E7652B8EFD07B7B94605C504A31732') {
+    $lane = 'A-clean'
+} elseif ($versionHash -eq '9E92C4AE488F439FB87FB4A813CF1A9FD967C555CB75422CB8CC85692EF97146' -and $modBaseHash -eq '969AAC96792620FB8476274D63BF8C027CAF2A6642737B3FA7A01F7878B038B5') {
+    $lane = 'B-showinfo'
+}
+if ($SkipLoaderCheck) {
+    Write-Warning 'SkipLoaderCheck specified: loader compatibility check skipped.'
+} elseif ($lane -eq 'A-clean') {
+    if (Test-Path $showInfoDir) {
+        throw 'Detected official CSharpLoader 0.0.8 together with CSharpLoader\Mods\ShowInfo. This mixed setup was NOT tested. Move the whole ShowInfo folder out (or switch to channel B: ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader), then run install.ps1 again.'
+    }
+    Write-Host 'Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo (tested with v0.84).'
+} elseif ($lane -eq 'B-showinfo') {
+    if (Test-Path $showInfoDir) {
+        Write-Host 'Loader check: channel B - ShowInfo bundled CSharpLoader (v2.0-dev.7/dev.8 family) + ShowInfo present (tested with v0.84).'
+    } else {
+        Write-Host 'Loader check: channel B loader (ShowInfo dev7/dev8 bundled CSharpLoader); ShowInfo itself is not installed. Tested family; keep it without official 0.0.8 mixed in.'
+    }
+} else {
+    throw ('Unrecognized/mixed CSharpLoader. Only channel A (official upstream 0.0.8, no ShowInfo) and channel B (ShowInfo v2.0-dev.7/dev.8 bundled CSharpLoader) were tested. version.dll SHA256=' + $versionHash + ' CSharpModBase.dll SHA256=' + $modBaseHash + '. Follow README to replace the loader; do not mix packages. (Advanced: -SkipLoaderCheck only if you accept an untested setup.)')
+}
+
+if ($lane -eq 'A-clean' -and (Test-Path (Join-Path $csharpMods 'ShowInfo'))) { throw 'Unsupported mixed setup: official 0.0.8 + ShowInfo.' }
+if ($lane -eq 'A-clean' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). BMWHitbox v0.84 was tested alone or with ShowInfo dev7/dev8 only.' }
+if ($lane -eq 'B-showinfo' -and (Test-Path (Join-Path $csharpMods 'BossRushV4'))) { throw 'Unsupported extra C# mod detected (BossRushV4). The 1stAnniv/山月 integrated packages are NOT supported by v0.84; use pure ShowInfo v2.0-dev.7/dev.8.' }
 
 $files = @('BMWShapeBridge.dll', 'BMWSpeed.dll', 'main.lua', 'sfx_on.wav', 'sfx_off.wav', 'menu_bg.jpg')
 foreach ($f in $files) {

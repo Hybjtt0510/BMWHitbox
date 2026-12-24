@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.82"; } }
+        public string Version { get { return "0.84"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -346,9 +346,10 @@ namespace BMWShapeBridge
         private static int _smLastPoll;
         private static int _smLogBudget = 400;
         private static readonly Dictionary<int, string> _smSeen = new Dictionary<int, string>();
-        // ---- v1.12.12：基础攻击编辑前的原始 AtkBase 快照，仅供“恢复正常攻击力”交还游戏重算 ----
+        // ---- v1.12.12：基础攻击编辑前的原始 AtkBase 快照；v1.12.15 起叠加编辑期间游戏自然增减后撤销 ----
         private static bool _baseAtkEditActive;
         private static float _baseAtkEditOriginal = float.NaN;
+        private static float _baseAtkEditWritten = float.NaN;
         private static long _baseAtkEditOwnerAddr;
         private static bool _atkRestoreSeen;
         private static int _atkRestoreSeq;
@@ -1234,13 +1235,12 @@ namespace BMWShapeBridge
                     // 1x 默认不碰 dilation，避免覆盖游戏自己的慢动作。
                     if (Math.Abs(_globalSpeed - 1f) > 0.0001f)
                     {
-                        ApplyFallbackDilation();
-                        _fallbackDilationActive = true;
+                        if (ApplyFallbackDilation()) _fallbackDilationActive = true;
                     }
                     else if (_fallbackDilationActive)
                     {
-                        ApplyFallbackDilation();
-                        _fallbackDilationActive = false;
+                        // v0.84：只有确认已经写回 1x 才清标志；找不到玩家/写入失败时下帧继续重试。
+                        if (ApplyFallbackDilation()) _fallbackDilationActive = false;
                     }
                 }
                 if (_wantUpdates) UpdateAll();
@@ -7276,60 +7276,82 @@ namespace BMWShapeBridge
                 " half=" + h.ToString("F0", CultureInfo.InvariantCulture) + " dur=200ms(gamescale) lines=12 alwaysShow=1");
         }
 
-        private static void ApplyFallbackDilation()
+        private static bool ApplyFallbackDilation()
         {
             int now = Environment.TickCount;
-            if (now - _lastFallbackDilation < 500) return;
+            // v0.84：回 1x 的复位不能被 500ms 节流吞掉。以前刚加速不到 500ms 就按 Num. 时，
+            // 这里直接 return，调用方却已清掉 _fallbackDilationActive，游戏会永久停在旧 dilation。
+            bool restoring = Math.Abs(_globalSpeed - 1f) <= 0.0001f;
+            if (!restoring && now - _lastFallbackDilation < 500) return false;
             _lastFallbackDilation = now;
             ABGUCharacter p = FindFocusPlayer();
-            if (p == null) return;
-            try { UGameplayStatics.SetGlobalTimeDilation(p, _globalSpeed); } catch { }
+            if (p == null) return false;
+            try { UGameplayStatics.SetGlobalTimeDilation(p, _globalSpeed); return true; } catch { return false; }
         }
 
         /// <summary>
-        /// v1.12.13：发出游戏自己的属性刷新请求（PlayerState 的 Evt_AttrRefreshReq），
-        /// 让原生系统从角色存档/任务/天赋/装备/当前状态来源重算，不在Mod里逆算或回写快照。
-        /// 只用于“恢复正常攻击力”；其余玩法状态不主动恢复。
+        /// v1.12.15（公开 0.83）：恢复正常攻击力。
+        /// 0.82 只发 Evt_AttrRefreshReq；2026-12-24 实机收到 sent 后 AtkBase 仍是 Mod 写入后的值（999→1024），
+        /// 游戏并未替我们撤销基础攻击的绝对写，因此不能依赖它。
+        /// 改为撤销 Mod 自己的写入：目标 = 编辑前原始值 +（当前值 − Mod 最后一次写入值），
+        /// 这样编辑期间游戏自然加/减的基础攻击会保留（本次实测期间 +25）。
+        /// 只通过游戏 setter 写 AtkBase，由游戏重算派生 Atk；不写 Atk / AtkMul / DmgAddition。
         /// </summary>
-        private static bool RequestNativeAttrRefresh(ABGUCharacter p)
+        private static void RestoreNormalAttack(ABGUCharacter p, string source)
         {
-            try
+            float curBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+            float curMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
+            float curAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
+            float curDmgAdd = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgAddition);
+            long addr = 0;
+            try { addr = p.GetAddress().ToInt64(); } catch { }
+            bool ownerChanged = _baseAtkEditActive && addr != 0 && _baseAtkEditOwnerAddr != 0 && addr != _baseAtkEditOwnerAddr;
+            if (!_baseAtkEditActive || float.IsNaN(_baseAtkEditOriginal) || float.IsNaN(_baseAtkEditWritten) || ownerChanged)
             {
-                object ps = GetMember(p, "PlayerState");
-                if (ps == null) { Log("NATIVEREFRESH fail playerState=null"); return false; }
-                Type ecType = FindLoadedType("b1.BTF_EventCollectionCS");
-                if (ecType == null) { Log("NATIVEREFRESH fail type BTF_EventCollectionCS missing"); return false; }
-                object ec = null;
-                foreach (MethodInfo mi in ecType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                Log("MENU restore normalAtk skipped source=" + source + " reason=" + (ownerChanged ? "player-changed" : "no-active-edit") +
+                    " current[base=" + curBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                    " mul=" + curMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                    " atk=" + curAtk.ToString("0.###", CultureInfo.InvariantCulture) +
+                    " dmgAdd=" + curDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) + "]");
+                if (ownerChanged)
                 {
-                    if (mi.Name != "Get") continue;
-                    ParameterInfo[] psx = mi.GetParameters();
-                    if (psx.Length == 1 && psx[0].ParameterType.IsInstanceOfType(ps))
-                    {
-                        ec = mi.Invoke(null, new object[] { ps });
-                        break;
-                    }
+                    _baseAtkEditActive = false;
+                    _baseAtkEditOriginal = float.NaN;
+                    _baseAtkEditWritten = float.NaN;
+                    _baseAtkEditOwnerAddr = 0;
                 }
-                if (ec == null) { Log("NATIVEREFRESH fail eventCollection=null"); return false; }
-                FieldInfo fi = ecType.GetField("Evt_AttrRefreshReq", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                Delegate del = fi == null ? null : fi.GetValue(ec) as Delegate;
-                if (del == null) { Log("NATIVEREFRESH fail Evt_AttrRefreshReq delegate=null"); return false; }
-                Type reqType = FindLoadedType("CsB1.CSMsgAttrRefreshReq");
-                if (reqType == null) { Log("NATIVEREFRESH fail CSMsgAttrRefreshReq type missing"); return false; }
-                object req = Activator.CreateInstance(reqType);
-                MethodInfo invoke = del.GetType().GetMethod("Invoke");
-                if (invoke == null) { Log("NATIVEREFRESH fail delegate Invoke missing"); return false; }
-                invoke.Invoke(del, new object[] { req, null, null, true });
-                int listeners = 0;
-                try { listeners = del.GetInvocationList().Length; } catch { }
-                Log("NATIVEREFRESH sent Evt_AttrRefreshReq listeners=" + listeners + " state=" + SafeShortActorName(p));
-                return true;
+                return;
             }
-            catch (Exception e)
+            float naturalDelta = curBase - _baseAtkEditWritten;
+            float target = _baseAtkEditOriginal + naturalDelta;
+            if (target < 0f) target = 0f;
+            Log("MENU restore normalAtk source=" + source + " via=preEditSnapshot+delta before[base=" +
+                curBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                " mul=" + curMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                " atk=" + curAtk.ToString("0.###", CultureInfo.InvariantCulture) +
+                " dmgAdd=" + curDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) +
+                "] saved[orig=" + _baseAtkEditOriginal.ToString("0.###", CultureInfo.InvariantCulture) +
+                " written=" + _baseAtkEditWritten.ToString("0.###", CultureInfo.InvariantCulture) +
+                "] naturalDelta=" + naturalDelta.ToString("0.###", CultureInfo.InvariantCulture) +
+                " target=" + target.ToString("0.###", CultureInfo.InvariantCulture));
+            BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.AtkBase, target);
+            float afterBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
+            float afterMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
+            float afterAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
+            float afterDmgAdd = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgAddition);
+            bool ok = Math.Abs(afterBase - target) <= 0.01f;
+            Log("MENU restore normalAtk result=" + (ok ? "restored" : "failed") +
+                " after[base=" + afterBase.ToString("0.###", CultureInfo.InvariantCulture) +
+                " mul=" + afterMul.ToString("0.###", CultureInfo.InvariantCulture) +
+                " atk=" + afterAtk.ToString("0.###", CultureInfo.InvariantCulture) +
+                " dmgAdd=" + afterDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) +
+                "] source=preEditSnapshot+delta gameSetter=1");
+            if (ok)
             {
-                Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
-                Log("NATIVEREFRESH fail " + inner.GetType().Name + ": " + inner.Message);
-                return false;
+                _baseAtkEditActive = false;
+                _baseAtkEditOriginal = float.NaN;
+                _baseAtkEditWritten = float.NaN;
+                _baseAtkEditOwnerAddr = 0;
             }
         }
 
@@ -7339,24 +7361,8 @@ namespace BMWShapeBridge
             {
                 _atkRestorePending = false;
                 ABGUCharacter hp = FindFocusPlayer();
-                if (hp == null) Log("MENU restore normalAtk hotkey skipped reason=no-player");
-                else
-                {
-                    float hb = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.AtkBase);
-                    float hm = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.AtkMul);
-                    float ha = BGUFunctionLibraryCS.GetAttrValue(hp, EBGUAttrFloat.Atk);
-                    Log("MENU restore normalAtk hotkey source=NumDivide via=NativeAttrRefreshReq before[base=" +
-                        hb.ToString("0.###", CultureInfo.InvariantCulture) + " mul=" + hm.ToString("0.###", CultureInfo.InvariantCulture) +
-                        " atk=" + ha.ToString("0.###", CultureInfo.InvariantCulture) + "]");
-                    bool hsent = RequestNativeAttrRefresh(hp);
-                    Log("MENU restore normalAtk hotkey result=" + (hsent ? "sent" : "failed") + " nativeRefresh=1");
-                    if (hsent)
-                    {
-                        _baseAtkEditActive = false;
-                        _baseAtkEditOriginal = float.NaN;
-                        _baseAtkEditOwnerAddr = 0;
-                    }
-                }
+                if (hp == null) Log("MENU restore normalAtk skipped source=NumDivide reason=no-player");
+                else RestoreNormalAttack(hp, "NumDivide");
             }
             if (_hpPresetApplyPending)
             {
@@ -7413,14 +7419,33 @@ namespace BMWShapeBridge
                     if (!_baseAtkEditActive || (atkOwnerAddr != 0 && _baseAtkEditOwnerAddr != 0 && atkOwnerAddr != _baseAtkEditOwnerAddr))
                     {
                         _baseAtkEditOriginal = oldBase;
+                        _baseAtkEditWritten = float.NaN;
                         _baseAtkEditOwnerAddr = atkOwnerAddr;
                         _baseAtkEditActive = true;
+                    }
+                    else if (!float.IsNaN(_baseAtkEditWritten))
+                    {
+                        // 上一次 Mod 绝对写之后，游戏可能又自然加减了基础攻击（实机见过 +25）。
+                        // 再次覆盖前先把这段自然增量并入“原始基线”，否则这次绝对写会把它抹掉。
+                        float naturalDelta = oldBase - _baseAtkEditWritten;
+                        if (naturalDelta != 0f)
+                        {
+                            float carried = _baseAtkEditOriginal + naturalDelta;
+                            if (carried < 0f) carried = 0f;
+                            Log("MENU atk edit carry naturalDelta=" + naturalDelta.ToString("0.###", CultureInfo.InvariantCulture) +
+                                " orig=" + _baseAtkEditOriginal.ToString("0.###", CultureInfo.InvariantCulture) +
+                                " -> " + carried.ToString("0.###", CultureInfo.InvariantCulture) +
+                                " (written=" + _baseAtkEditWritten.ToString("0.###", CultureInfo.InvariantCulture) +
+                                " current=" + oldBase.ToString("0.###", CultureInfo.InvariantCulture) + ")");
+                            _baseAtkEditOriginal = carried;
+                        }
                     }
                     BGUFunctionLibraryCS.BGUSetAttrValue(p, EBGUAttrFloat.AtkBase, value);
                     float newBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
                     float newMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
                     float newAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
                     float newDmgAdd = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.DmgAddition);
+                    _baseAtkEditWritten = newBase;
                     Log("MENU set baseAtk=" + value.ToString("0.###", CultureInfo.InvariantCulture) +
                         " before[base=" + oldBase.ToString("0.###", CultureInfo.InvariantCulture) +
                         " mul=" + oldMul.ToString("0.###", CultureInfo.InvariantCulture) +
@@ -7429,27 +7454,13 @@ namespace BMWShapeBridge
                         "] after[base=" + newBase.ToString("0.###", CultureInfo.InvariantCulture) +
                         " mul=" + newMul.ToString("0.###", CultureInfo.InvariantCulture) +
                         " atk=" + newAtk.ToString("0.###", CultureInfo.InvariantCulture) +
-                        " dmgAdd=" + newDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) + "]");
+                        " dmgAdd=" + newDmgAdd.ToString("0.###", CultureInfo.InvariantCulture) +
+                        "] saved[orig=" + _baseAtkEditOriginal.ToString("0.###", CultureInfo.InvariantCulture) +
+                        " written=" + _baseAtkEditWritten.ToString("0.###", CultureInfo.InvariantCulture) + "]");
                 }
                 else if (kind == 4)
                 {
-                    // v1.12.13：不再回写残缺的原始值快照，也不计算面板。
-                    // 触发游戏自身的 AttrRefreshReq，让原生属性系统按当前任务/天赋/武器/残血状态等来源重算。
-                    float curBase = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkBase);
-                    float curMul = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.AtkMul);
-                    float curAtk = BGUFunctionLibraryCS.GetAttrValue(p, EBGUAttrFloat.Atk);
-                    Log("MENU restore normalAtk request source=NativeAttrRefreshReq before[base=" +
-                        curBase.ToString("0.###", CultureInfo.InvariantCulture) +
-                        " mul=" + curMul.ToString("0.###", CultureInfo.InvariantCulture) +
-                        " atk=" + curAtk.ToString("0.###", CultureInfo.InvariantCulture) + "]");
-                    bool sent = RequestNativeAttrRefresh(p);
-                    Log("MENU restore normalAtk result=" + (sent ? "sent" : "failed") + " nativeRefresh=1");
-                    if (sent)
-                    {
-                        _baseAtkEditActive = false;
-                        _baseAtkEditOriginal = float.NaN;
-                        _baseAtkEditOwnerAddr = 0;
-                    }
+                    RestoreNormalAttack(p, "F9");
                 }
                 else if (kind == 3)
                 {

@@ -4,7 +4,7 @@
 >
 > 本项目是《黑神话：悟空》的运行时 Mod：UE4SS Lua hook + CSharpLoader C# + UMG 覆盖层 + 原生 QPC 钩子。重点不是游戏知识，而是**哪些改动会导致闪退、卡顿或闪身判定框缺失**。
 >
-> 当前公开版本：**0.82**（内部迭代号为 1.12.14）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
+> 当前公开版本：**0.84**（内部迭代号为 1.12.16）。本文件不包含全部游戏机制研究，只保留与稳定性、显示缺失相关的部分。
 
 ---
 
@@ -74,7 +74,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 玩家精闪窗口状态：`BUS_PreciseDodgeComp.PreciseDodgeData` 的 `CurrentPreciseDodgeTimeSeconds`（窗口内 >0）。监测以此为准，不用“是否播放了闪身动作”代替。
 - 真实无敌：`EBGUSimpleState.ImmueDamage(1)`。`DmgDef=10000` 实际只到约 80% 减伤，v1.11.0 已删除自定义减伤输入和 DmgDef 写入；不要回退到改减伤数值来“无敌”。
 - 霸体：`EBGUSimpleState.ImmueStiff(17)`；写入 `Tenacity=99` 后读回仍为 0，不要回退到 Tenacity。每 50ms 检查并补齐，关闭时只移除本 Mod 自己加的状态。
-- 基础攻击：F9 只写 `AtkBase` 一次，不改 `AtkMul` / `DmgAddition`；菜单读数也读 `AtkBase`。“恢复正常攻击力”（F9 按钮或 `Num/`）从 v1.12.13 起通过游戏的 `Evt_AttrRefreshReq` 原生属性刷新让游戏重算，不再回写旧快照。
+- 基础攻击：F9 只写 `AtkBase` 一次，不改 `AtkMul` / `DmgAddition`；菜单读数也读 `AtkBase`。“恢复正常攻击力”（F9 按钮或 `Num/`）见 §2.2 的 v0.84 语义：**不要**只发 `Evt_AttrRefreshReq`（实机证实它不会撤销 Mod 的绝对写），也不要无脑写死最初快照；用 `原始快照 + (当前值 − Mod 最后写入值)` 撤销 Mod 的影响并保留期间游戏自然增减。
 - 当前血量：F9“应用”只写 `Hp` 一次并保存 `hp_preset.txt`（夹在 1–HpMax，不改 HpMax、不锁、随后受伤/回血照常）；`Num*` 一次性把当前血量设为该预设。
 - 快捷键：真实无敌从 `Ctrl+Alt+F8` 移到 `Num8`（紧邻 `Num7` 霸体，旧绑定已删除）；`Num/` 恢复正常攻击力，`Num*` 当前血量设为预设。
 - 方向键开关：`control.tsv` 的 `judge_up` / `spell_nocd` / `judge_left` / `judge_right`；`↑`=识破/退寸共用一键、`↓`=法术无冷却、`←`=翻滚必闪身、`→`=定身必瞬击。`judge_down` 字段已删除，旧 control 残留会被 Lua 启动重写忽略。
@@ -84,12 +84,14 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - **↑ 识破/退寸（`judge_up`）**：同一键负责劈棍破棍式与戳棍退寸，只在 `ComboA_z_01`（含 `_weak`）/ `combob_z_01`（含 `qiang_combob_z_01`）切手重棍起点触发；按游戏时间 0.1s 后发一次自伤事件，0.2s 后结束。优先走 `BUS_EventCollectionCS.Evt_TriggerNormalDamageEvent`，delegate 为空时直接反射调用玩家的 `BUS_BeAttackedComp.OnHandleNormalDamageEffect`（`DmgReason=Skill(2)`，EffectID 20280704）。成功时日志 `immediate has288=1`、HP 不变；失败时 `HP DROPPED` 且真实扣血。**不要回补/限幅 HP**；0.2s 黄框只是视觉提示，不是弹射物/碰撞体。不要恢复 Buff 287/288、PreHR、`TriggerEffectToTarget` 等已否决路径。
 - **↓ 法术无冷却（`spell_nocd`）**：每游戏帧遍历 `BUS_SkillInstsCompSvr.SkillInstsData`（后备 `BUS_SkillInstsComp`），把 `SkillCanCastCooldownRemainingTime` 中 >0 的项清零，必要时把 `BeginCalcSkillPreCDTime` 置 -1；日志 `SPELLNOCD hooked ...` / `zeroed remaining cooldown entries=...`。`CancelSkillCD(33)` 只让检查函数放行、实际仍冷却，已废弃。
 
-### 2.2 F9 菜单（v1.12.14）
+### 2.2 F9 菜单（v0.84 / 内部 v1.12.16）
 
 - 面板 1320×920，水墨背景 `menu_bg.jpg`（Mod 目录或 `%LOCALAPPDATA%\b1\shape_bridge\`；缺失回退纯色渐变）。
 - 左块从上到下：判定框（检测总开关 / 闪身判定框 / 攻击判定框 / BPOD 身体框，4 个可点按钮）→ 数值调节（当前棍势 / 基础攻击 / 当前血量）→ 时间流速 → 状态开关（满棍势 / 无敌 / 霸体 / 恢复正常攻击力）；右块快捷键按方向键 / Num / Ctrl 分组。
 - 按钮经 `menu_cmd.txt` 发命令：`mod_toggle`、`show_warn=toggle`、`show_dmg=toggle`、`show_bpod=toggle`、`focus_lock=toggle`、`invincible=toggle`、`poise=toggle`、`speed=` 等；Lua 的 `enabled=` 供菜单显示检测总开关状态。
 - 菜单线程用 `System.Drawing`（编译需 `/r:System.Drawing.dll`）；安装/部署必须把 `menu_bg.jpg` 放到 Mod 目录。菜单线程不能调游戏对象。
+- **恢复正常攻击力（v0.84 定稿）**：`RestoreNormalAttack` 只在有活动编辑时工作；`target = _baseAtkEditOriginal + (curBase − _baseAtkEditWritten)`，再经 `BGUSetAttrValue(AtkBase, target)` 让游戏 setter 重算 `Atk`。v1.12.10 证明 setter 写 `AtkBase` 有效；v1.12.13/0.82 的 `Evt_AttrRefreshReq` 实机只回 `sent` 而 `AtkBase` 仍为999/1024，已废弃（0.84 源码不再引用它）。再次编辑时先把 `oldBase − _baseAtkEditWritten` 并入 `_baseAtkEditOriginal`，避免下一次绝对写吞掉游戏自然变化。成功后清状态并记 `source=NumDivide|F9 … via=preEditSnapshot+delta … naturalDelta=… target=… result=restored after[base=… mul=… atk=… dmgAdd=…]`；无活动编辑重复按只记 `skipped … reason=no-active-edit`，不写属性。
+- **当前血量 / 寅虎**：`Set hp` / `Num*` 只写一次 `Hp`，夹在1–HpMax，不改 `HpMax`、不锁。**寅虎（六六村切磋）会被游戏自身残血阈值直接判挑战失败**（社区实测不触发救命毫毛/正常死亡流程；我们日志只见一次Hp写入，未碰战败状态）。这是游戏机制不是 Mod bug，README 已知限制必须保留，别去“修”游戏战败逻辑。
 
 ---
 
@@ -124,7 +126,8 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - 非 1x 读取端是 seqlock + 绝对 base 映射，**不要重新引入每调用一次的自旋锁/累加器**（v1.8.7 之前的时间抖动/竞争根因）。
 - 真实时间用 `ntdll!NtQueryPerformanceCounter`；不要调用被钩住的 QPC 原函数。速度切换只由写锁串行化。
 - `BMWSpeed.cpp` 文件保持 **ASCII 注释**，MSVC 默认代码页 936，UTF-8 中文注释曾导致编译错误。
-- 钩子安装返回 0 时，C# 只能回退 `SetGlobalTimeDilation`；不要在 1x 默认碰时间膨胀。
+- **NativeSpeed 路径（v0.84）**：官方新版 CSharpLoader 在 `Develop=1` 时按字节加载 Mod 程序集，`Assembly.Location` 为空，`Path.GetDirectoryName("")` 抛 `ArgumentException: Invalid path`（R05 0.83 实测），会让原生 QPC 完全没装上，只能走很不可靠的 dilation 兜底。`NativeSpeed.FindSpeedDll()` 必须仅在 `Assembly.Location` 非空时用它，并回退从 `Process.MainModule.FileName` 所在目录和 `AppDomain.BaseDirectory` 拼 `CSharpLoader\Mods\<程序集名>\BMWSpeed.dll`（保留 CodeBase 候选）；成功要打 `SPEEDHACK dll=<path>`。不要改回只靠 Assembly.Location。
+- **fallback dilation 复位（v0.84）**：只有 `NativeSpeed.Ok==false` 才回退 `SetGlobalTimeDilation`。`ApplyFallbackDilation()` 返回 bool；加速写入仍可受500ms节流，但**目标=1x 的复位必须绕过节流**，且调用方只在写入成功后才清 `_fallbackDilationActive`；失败/找不到玩家下一帧重试。否则刚加速<500ms按 `Num.` 会永久卡在旧 dilation（R05 0.83 实测：Lua已回1、游戏仍快）。1x正常路径不碰 dilation。
 - 检测到暂停菜单、退出菜单或游戏线程 >1s 无 tick 时，C# 先把 QPC 回 1x，并通过 `menu_cmd.txt` 让 Lua 状态也回 1x；这是防止时钟残留的安全行为，不要当故障删掉。日志 `GAME PAUSE`、`SPEED SAFE request/ack`。
 
 ### 3.5 加载器/安装
@@ -133,6 +136,10 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 - UE4SS 必须在 `ue4ss\Mods\mods.txt` 里启用 `BMWNativeObserver : 1`；CSharpLoader 需要对应 DLL。
 - 安装/替换前退出游戏；启动后再替换 DLL 不能热更新，且可能崩溃/锁文件。
 - 用户同时开其它 UMG/性能类 C# Mod 时的卡死风险会叠加；排查时使用最小 Mod 集。
+- **v0.84 只支持两条实测通道**（`scripts/install.ps1` 会按 `version.dll`+`CSharpModBase.dll` SHA256 识别并拒绝未知/混装）：
+  - **A 纯净版**：官方上游 `czastack/B1CSharpLoader` v0.0.8 原包（`version.dll` 7AF04FB8…、`CSharpModBase` F057030A…、`CSharpManager` 49F929B8…，默认 `Develop=1 Console=1 EnableJit=1`，可能弹控制台）+ 只装我们；**不装 ShowInfo**。v0.84 实测通过（无我方异常；唯一“寅虎残血自动战败”是游戏机制）。
+  - **B 数显共存**：ShowInfo `v2.0-dev.7` 或 `v2.0-dev.8`（作者：宋笛很厉害，社区俗称数显）**压缩包自带的整套** CSharpLoader（`version.dll` 9E92C4AE…、`CSharpModBase` 969AAC96…、`CSharpManager` 289E664E…、`InitDelay=30`）+ 对应 ShowInfo + 我们；v0.84 在 dev.7、dev.8 均实测通过。不要把 ShowInfo 塞进官方0.0.8，不要混用。
+- **明确不支持**：ShowInfo `v2.0-dev.6` 及以下、`山月定制`（特制 ShowInfo v2.0-dev.9-se2 + 预设练习数值）、一周年整合包 `v2.0-LZ-1stAnniv-dev.10.1.5/.10.1.0/.10.1`。三个整合包自带 `BossRushV4`：即使完全卸载 BMWHitbox，10.1.5 也启动/读档崩；10.1 在自定义连战错误屏；10.1.0 自定义连战空壳（只有音效无内容，带我们时变 native AV）。`ShowInfo dev10` 本体+新 JIT 加载器在不带 BossRushV4 时可与 v0.83 跑10分钟无异常，但官方整合包不作为支持目标。不要为这些坏上游包承诺兼容或花时间“修”。
 
 ---
 
@@ -152,7 +159,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 
 ## 5. “判定框缺失/失效”的排查顺序
 
-1. 看启动日志：`init v0.82`、`HOOKS ON`、`SPEEDHACK loaded`（不是 1x 才需要 install）。
+1. 看启动日志：`init v0.84`、`SPEEDHACK dll=<path>`、`SPEEDHACK loaded`；开启检测后看 `JUDGE hooks installed`。不是 1x 才需要 install。
 2. 确认用户操作：`Ctrl+Num1` 是否打开检测、`Num2` 是否打开闪身判定框、游戏是否在前台、`NumLock` 是否打开。
 3. 看 Lua：`events.tsv.lua.log` 的 hook 注册/恢复；`events.tsv` 有没有对应 warning；没有事件就是动画没触发/段没执行/游戏更新。
 4. 看 C#：`WARN EMPTY`（空 shape）、`SHAPE`/`SHAPE-PRE`、`socket missing`、`SOCKET FALLBACK`、`WARN SHAPE TRUNC`、`WARN LIMIT`、`WARN DROP`、`BINDING LIMIT`、`WIDGET FAIL`。
@@ -164,7 +171,7 @@ C# Mod (src/ShapeBridge/BMWShapeBridge.cs 等)
 10. 真实无敌 / 霸体：看 `bridge.log` 的 `INVINCIBLE immune=`、`POISE add ImmueStiff` / `POISE immuneStiff=`，以及 `control.tsv` 的 `invincible` / `poise`。
 11. 方向键：`judge_up` / `spell_nocd` / `judge_left` / `judge_right` 在 `control.tsv`；`↑` 看 `JUDGE gp(...) arm self-hit`、`self-hit sent ... immediate has288=`、`HP DROPPED`；`↓` 看 `SPELLNOCD hooked` / `zeroed remaining cooldown entries`；`←` / `→` 看 `JUDGE left/right`。
 12. F9 菜单/背景：看 `MENU window ready`、`MENU background loaded ...`；`MENU thread fail` 多是 System.Drawing/加载异常；背景缺失回退纯色；菜单命令走 `menu_cmd.txt` 的 seq。
-13. 数值/恢复：看 `bridge.log` 的 `MENU set baseAtk=`、`MENU set hp=`（`one-shot preset saved`）、`MENU restore normalAtk request source=NativeAttrRefreshReq` 与 `result=sent/failed`；`Num/` 打 `MENU restore normalAtk hotkey`，`Num*` 打 `HP preset hotkey`。
+13. 数值/恢复：看 `bridge.log` 的 `MENU set baseAtk=… saved[orig=… written=…]`、`MENU set hp=`（`one-shot preset saved`）、`MENU restore normalAtk source=F9|NumDivide via=preEditSnapshot+delta … naturalDelta=… target=… result=restored|failed after[...]`；重复按无活动编辑应见 `skipped reason=no-active-edit`。`Num*` 打 `HP preset hotkey`。
 
 不要靠猜坐标/招式名补框，也不要把“某个持续通知没触发”误判为 Mod 丢形状。
 
@@ -202,7 +209,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - 原生使用 MSVC C++（`cl /LD /O2 /MT /EHsc`）；`build.ps1` 通过 vswhere/常见 VS 路径找 `vcvars64.bat`。
 - 预检必须 `ALL OK`；不能只验证 C# 编译成功，要验证 JIT 到所有关键方法。
 - 修改源码后同步版本字符串：`BMWShapeBridge.cs` 的 `Version` 与 `main.lua` 的头部/启动日志；不要只改文档版本。
-- 公开发布：本仓库按 `v0.82` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
+- 公开发布：本仓库按 `v0.84` 组织；内部迭代号出现在源码注释里。不要混淆“发布号”和“内部构建号”。
 - `.gitignore` 中的 `refs/`、日志、备份不可提交。`dist/` 是发布产物，需与源码同步构建。
 
 ---
@@ -218,9 +225,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 - v1.12.5 已实机验收 `↑` 识破/退寸与 `↓` 法术无冷却；失败时真实扣血且不回补是当前设计，不要恢复 HP 回补/限幅。
 - F9 首开残帧已修（v1.12.8 用户确认）：显示前用 DWM cloak 整窗暂隐，显示/刷新读数后用 `RedrawWindow(RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN)` 同步绘制父子控件，再解除 cloak；菜单线程启动时预热一次 GDI+。不要简化回只 `ShowWindow`。
 - v1.12.8 黄眉显示修复：容量 1500 / 预热 6000 / sweep 上限 16；`MF_LYS_HuangMei_03_B1305` 电裂缝不被蓝预警淘汰且去重；`75xiao/45xiao1` 的 Root r99999 与 `Ct_02` r6000 定向放行；`JinShen` 金身状态场不画。不要用全局取消 Root 过滤或淘汰规则来替代。
+- v0.84 实测排错记录：0.82 的恢复攻击力靠 `Evt_AttrRefreshReq` 不生效；0.83 在新加载器 Develop=1 下 NativeSpeed 找不到 DLL、fallback 复位被节流；0.84 已修并实机回归。不要回退这些修复。
 - v1.11.0 的 `ImmueStiff(17)` 霸体和 F9 的 Esc 关闭保留；若效果异常，先看对应 `POISE` / `JUDGE` / `MENU` 日志，不要凭旧版 Tenacity/DmgDef 的经验改回去。
 - F9 面板只在游戏前台显示；启动初期的 `menu_cmd.txt` 旧序号/手工测试残留会吞命令，需要重启或看日志。
-- 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`HOOKS ON` 和 `SHAPE` 是否仍然出现。
+- 游戏更新（类名、字段、C# 加载器、UE4SS 行为）是最大的不可控失效源；修改前先确认 `init` 日志、`SPEEDHACK dll/loaded`、`JUDGE hooks installed` 和 `SHAPE` 是否仍然出现。
 
 ---
 

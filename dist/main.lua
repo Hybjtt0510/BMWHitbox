@@ -1,5 +1,5 @@
 --[[
-BMWHitbox / BMWNativeObserver  v0.82
+BMWHitbox / BMWNativeObserver  v0.84
   ------------------------------------------------------------------
   职责：
     1) hook 判定 Notify / 投射物生成，把事件写到 shape_bridge\events.tsv
@@ -1207,7 +1207,7 @@ end
 
 ExecuteWithDelay(12000, function()
     -- 先写日志：主菜单没有 pawn 时也不要让回调静默失败
-log("loaded v0.82; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num8=真实无敌 Num.=倍速复原 Num/=恢复正常攻击力 Num*=当前血量设为预设 Num2=闪身判定框 Num3=攻击判定框; F9=功能与快捷键菜单; ↑识破+退寸 ↓法术无冷却 ←闪身 →瞬击")
+    log("loaded v0.84; Mod默认关: Ctrl+Num1 开; Num1=慢速预设 Num4/Ctrl+Num5=快速预设 Num5=满棍势 Num6=预设棍势 Num7=霸体 Num8=真实无敌 Num.=倍速复原 Num/=恢复正常攻击力 Num*=当前血量设为预设 Num2=闪身判定框 Num3=攻击判定框; F9=功能与快捷键菜单; ↑识破+退寸 ↓法术无冷却 ←闪身 →瞬击")
     write_control()
 end)
 

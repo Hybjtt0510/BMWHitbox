@@ -1,114 +1,180 @@
 # BMWHitbox
 
-**《黑神话：悟空》判定框可视化 Mod · v0.82**
+**《黑神话：悟空》判定框可视化 Mod · v0.84**
 
-把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、真实无敌、霸体、识破/退寸、法术无冷却等测试工具。
+把敌人的**闪身判定框（蓝色）**和**攻击判定框（黄色）**实时画到游戏画面上，并提供全局倍速、棍势预设、满棍势、真实无敌、霸体、识破/退寸、法术无冷却等练习工具。
 
-## 下载与安装
+> 仅供学习、单机测试与个人调试使用。请先备份存档；游戏更新后可能失效或闪退。
 
-**下载：** [点击下载 BMWHitbox-v0.82.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.82/BMWHitbox-v0.82.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下载 GitHub 的 `Source code` 压缩包。
+---
 
-1. 完全退出游戏。
-2. 解压 `BMWHitbox-v0.82.zip`。
-3. 在解压后的目录打开 PowerShell，运行：
+## 先选通道：v0.84 只验证了下面两种装法（二选一，不要混）
+
+**同一个 `BMWHitbox-v0.84.zip` 同时支持两条通道，不需要下两个不同的 Mod 包。区别只在于 CSharpLoader 从哪来、装不装数显。**
+
+| 通道 | 适合谁 | CSharpLoader 来源 | 数显 ShowInfo |
+|---|---|---|---|
+| **A · 纯净通道** | 不需要数显，只想用判定框/练习功能 | **官方上游 CSharpLoader 0.0.8 原包** | **不装** |
+| **B · 数显共存通道** | 已经在用数显 | **ShowInfo `v2.0-dev.7` 或 `v2.0-dev.8` 压缩包里自带的那套** | 装同一版本的数显 |
+
+### 实测兼容范围（2026-12-24，Windows / Steam 游戏 `1.0.21.23831`）
+
+| 环境 | 结论 |
+|---|---|
+| **通道 A**：官方上游 CSharpLoader 0.0.8 原包 + BMWHitbox v0.84，**不装 ShowInfo** | ✅ 实测通过 |
+| **通道 B**：ShowInfo **`v2.0-dev.7`** 包自带 CSharpLoader + ShowInfo v2.0-dev.7 + BMWHitbox v0.84 | ✅ 实测通过（作者当前推荐版） |
+| **通道 B**：ShowInfo **`v2.0-dev.8`** 包自带 CSharpLoader + ShowInfo v2.0-dev.8 + BMWHitbox v0.84 | ✅ 实测通过（作者说新版游戏结算页有回归，建议优先 dev.7） |
+| ShowInfo `v2.0-dev.6` 及更早、`山月定制` | ❌ 不适配，不要按本说明安装 |
+| 一周年整合包 `v2.0-LZ-1stAnniv-dev.10.1.5` / `.10.1.0` / `.10.1`（含 BossRushV4） | ❌ 不支持。**即使完全不装 BMWHitbox，这些包里的 BossRushV4 自身也会崩溃或“自定义连战”没有界面/内容**；不是缺前置，也不能靠本 Mod 修。它们不是纯数显。 |
+| 官方 CSharpLoader 0.0.6 / 0.0.7、其它加载器、把官方 0.0.8 与 ShowInfo 混用 | ❌ 未验证，不要混；`install.ps1` 会拒绝未识别的加载器 |
+| 风灵月影等修改器 | 不做兼容适配；官方 0.0.8 默认开启 JIT，尤其不要与修改器同时开 |
+
+> BMWHitbox 本身**不依赖 ShowInfo**，数显只是可选的邻居。ShowInfo 的说明里写作：实时关键数据显示 MOD（ShowInfo，社区俗称“数显”，作者：宋笛很厉害）。
+
+---
+
+## 安装前：找到游戏目录（两条通道都先做）
+
+下面把游戏安装目录叫作 `<Game>`。典型位置例如 `D:\Steam\steamapps\common\BlackMythWukong`，每个人盘符可能不同。
+
+1. 打开 **Steam** → 左上「库」→ 右键**黑神话：悟空** →「管理」→「浏览本地文件」。
+2. 在弹出的文件夹里依次进入 **`b1` → `Binaries` → `Win64`**。
+3. 这个 `Win64` 文件夹里应该能看到 `b1-Win64-Shipping.exe`。**本教程所有前置和 Mod 都是往这个 `Win64` 文件夹里放。**
+
+> **安装/覆盖任何文件之前必须先完全退出游戏**（任务管理器里不能有 `b1-Win64-Shipping.exe`）。不要在游戏运行时替换 DLL。
+>
+> 如果游戏装在 `C:\Program Files (x86)\...`，解压复制时 Windows 可能要求管理员权限：右键 PowerShell →「以管理员身份运行」再执行命令。
+
+---
+
+## 共同前置：UE4SS（A、B 两条通道都需要）
+
+本 Mod 的判定事件由 UE4SS 的 Lua 部分产生，**不装 UE4SS 就没有判定框**。
+
+1. 打开 [Nexus Mods 黑神话悟空 UE4SS 页面（Files）](https://www.nexusmods.com/blackmythwukong/mods/19?tab=files&file_id=400)。Nexus 需要登录/注册免费账号。
+2. 只下载主文件 **`WukongUE4SS 1.3`**（文件 ID 400，2024-08-29；**不要**下 GitHub 上的 UE4SS 通用版，也不要下其它老版本）。
+3. 把它解压，里面应有 `dwmapi.dll` 和 `ue4ss` 文件夹。
+4. 把 **`dwmapi.dll`** 和整个 **`ue4ss` 文件夹**复制到 `<Game>\b1\Binaries\Win64\`。完成后应存在：
+   - `<Game>\b1\Binaries\Win64\dwmapi.dll`
+   - `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`
+5. **已经装好并能进游戏**的话不用重装这一步，直接去下面你选的通道。
+
+---
+
+## 通道 A · 纯净通道（不用数显）
+
+**你要装的前置只有：UE4SS + 官方上游 CSharpLoader 0.0.8。不要装 ShowInfo。**
+
+1. 打开 [CSharpLoader v0.0.8 发布页](https://github.com/czastack/B1CSharpLoader/releases/tag/v0.0.8)，下载 **`B1CSharpLoader-0.0.8.zip`**（直链：[点击下载](https://github.com/czastack/B1CSharpLoader/releases/download/v0.0.8/B1CSharpLoader-0.0.8.zip)）。
+2. **完全退出游戏。**
+3. 解压后进入包里的 `b1\Binaries\Win64\`，应能看到 **`version.dll`** 和 **`CSharpLoader`** 文件夹。
+4. 如果 `<Game>\b1\Binaries\Win64\` 里以前装过其它 CSharpLoader：先把旧的 `version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**（别把两套混在一起；里面如果已有本 Mod，会在下面重新装回）。
+5. 把包里的 **`CSharpLoader` 文件夹**和 **`version.dll`** 复制进 `<Game>\b1\Binaries\Win64\`。完成后至少应有：
+   - `<Game>\b1\Binaries\Win64\version.dll`
+   - `<Game>\b1\Binaries\Win64\CSharpLoader\CSharpModBase.dll`
+   - `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\`（里面此时**不应有 `ShowInfo` 文件夹**；有的话整夹移走到桌面）
+6. 官方 0.0.8 的 `CSharpLoader\b1cs.ini` 默认是 `Develop=1`、`Console=1`、`EnableJit=1`：
+   - 启动游戏时可能多弹一个**黑色控制台窗口**，这是原包正常行为，不要点它里面的东西当报错；
+   - 想安静一点，可以在确认能运行后把它改成 `Console=0` 保存；`EnableJit=1` 是官方原包默认值，本通道就是按原包默认值实测的；
+   - 官方 0.0.8 是 **JIT 模式**，可能与其他修改器（如风灵月影）冲突，不要同时开。
+7. 继续看下面「安装 BMWHitbox」。
+
+---
+
+## 通道 B · 数显共存通道（ShowInfo v2.0-dev.7 / v2.0-dev.8）
+
+**CSharpLoader 必须用 ShowInfo 压缩包自带的那套，不要用官方 0.0.8 原包，不要两套混。**
+
+1. 打开[ShowInfo（数显，作者：宋笛很厉害）发布日志](https://github.com/B1-9-Curses-SpeedRunning/b1-showinfo-docs/blob/master/docs/quick-start/release.md)。
+2. 优先下载作者当前推荐版 **`v2.0-dev.7`**（页面“推荐版本”处的蓝奏云链接；`v2.0-dev.8` 也实测通过，但作者说新版游戏结算页有回归、建议先用 dev.7）。**不要下 10.1 / 10.1.0 / 10.1.5 一周年整合包**（原因见上面兼容表）。
+3. **完全退出游戏。**
+4. 如果以前装过官方 0.0.8 或别的 CSharpLoader：先把旧的 `<Game>\b1\Binaries\Win64\version.dll` 和整个 `CSharpLoader` 文件夹**剪切到桌面备份**。**不要直接覆盖混用。**
+5. 解压 ShowInfo 的 `v2.0-dev.7.zip`，包里根目录有 `version.dll` 和 `CSharpLoader\`（其中 `CSharpLoader\Mods\ShowInfo\showInfo.dll` 就是数显本体）。把 **`version.dll`** 和整个 **`CSharpLoader` 文件夹**复制到 `<Game>\b1\Binaries\Win64\`。完成后应存在：
+   - `<Game>\b1\Binaries\Win64\version.dll`
+   - `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\ShowInfo\showInfo.dll`
+   - `<Game>\b1\Binaries\Win64\CSharpLoader\b1cs.ini`（ShowInfo 自带，含 `InitDelay=30`）
+6. **不要运行 ShowInfo 原版的卸载脚本**：它会删除整个 `CSharpLoader\` 和 `version.dll`，会把我们的 Mod 和加载器一起删掉。只停用数显时把 `CSharpLoader\Mods\ShowInfo` 整个文件夹移到桌面即可；要卸载本 Mod 见下面专门章节。
+7. 继续看下面「安装 BMWHitbox」。
+
+---
+
+## 安装 BMWHitbox（A、B 两条通道的最后一步都一样）
+
+1. **下载：** [BMWHitbox-v0.84.zip](https://github.com/Hybjtt0510/BMWHitbox/releases/download/v0.84/BMWHitbox-v0.84.zip?download=1)（[Releases 页面](https://github.com/Hybjtt0510/BMWHitbox/releases)）。不要下 GitHub 的 `Source code` 压缩包。
+2. 把 zip 解压到一个普通文件夹（例如桌面）。解压后应能看到 `scripts`、`dist`、`README.md`。
+3. **完全退出游戏。**
+4. 在解压后的文件夹里打开 PowerShell：在文件夹空白处按住 Shift + 右键 →「在此处打开 PowerShell 窗口」（或点资源管理器地址栏，输入 `powershell` 回车）。运行：
 
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
    ```
 
-4. 启动游戏。按 `Ctrl+Num1` 开启检测，再按 `Num2` / `Num3` 显示判定框。
+   - 脚本会自动找 Steam 游戏目录。找不到时加 `-GameDir "你的游戏目录"`，例如：
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "D:\Steam\steamapps\common\BlackMythWukong"
+     ```
+   - 只想看它会往哪装、不实际复制，可加 `-DryRun`。
+5. **看脚本输出**：
+   - 通道 A 应显示 `Loader check: channel A - official upstream CSharpLoader 0.0.8, no ShowInfo`；
+   - 通道 B 应显示 `Loader check: channel B - ShowInfo bundled CSharpLoader ...`；
+   - 如果报 `Unrecognized/mixed CSharpLoader`，说明前置没按上面 A 或 B 放对，或混了两套：**停下来回到对应通道检查 `version.dll` / `CSharpLoader`**，不要硬装。
+   - 看到 `Installed to: ...\CSharpLoader\Mods\BMWShapeBridge` 与 `...\ue4ss\Mods\BMWNativeObserver\Scripts` 即安装成功。脚本会先备份我们旧的同名文件。
+6. 启动游戏。按 **`Ctrl+Num1`** 开启判定检测（默认关），再按 **`Num2`** 显示闪身蓝框、**`Num3`** 显示攻击黄框。
+7. 自检：按 `F9` 应出现墨色面板，右下角是 **`v0.84`**；日志 `%LOCALAPPDATA%\b1\shape_bridge\bridge.log` 第一行附近应有 `init v0.84`、`SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll`、`SPEEDHACK loaded`。
 
-> 前提：已安装 UE4SS 和 CSharpLoader（见下方“运行要求”）。脚本会自动查找游戏目录；找不到时加 `-GameDir "你的游戏安装目录"`。可先加 `-DryRun` 只查看安装位置。脚本会备份被覆盖的旧文件。
->
-> 仅供学习、单机测试与个人调试使用。请先备份存档；游戏更新后可能失效或闪退。
-
----
-
-## 功能
-
-- **闪身判定框（蓝色）**：`BANS_GSAttackWarnning` 的攻击预警判定球，以及带真实闪身窗口的子弹/法术场 warning。
-- **攻击判定框（黄色）**：`BANS_GSSweepCheck` 的伤害判定球，以及投射物伤害体。
-- **技能效果范围（SkillEffect）**：通过 `BAN_GSTriggerEffect` 读取技能效果描述并绘制范围（当前支持 `AnnularSector` / `Circle`），用于补充 BANS 之外的伤害范围（例如部分闪电、冲击波）；显示跟随 `Num3` 攻击判定框。
-- **精确闪身窗口**：闪身判定框区域命中玩家时，游戏会打开 `BUS_PreciseDodgeComp` 的精确闪身窗口；Mod 可按这个窗口提供监测日志（默认关闭）。
-- **全局速度**：`0.05x–20x` 的全局 QPC 倍速；默认慢速预设 `0.1x`，快速预设 `10x`，数字小键盘可随时加减速、复原。
-- **F9 面板**：水墨风格浮层（1320×920）；判定框开关置顶可点（检测总开关、闪身判定框、攻击判定框、BPOD 身体框），下方是棍势/基础攻击/当前血量/速度、时间流速与状态开关，右侧快捷键按方向键 / Num / Ctrl 分组。
-- **棍势预设**：在 F9 里应用一次“棍势”即可保存目标；以后按 `Num6` 可一次性回到该值。
-- **满棍势**：`Num5` 每 50 ms 把当前 `Pevalue` 补到上限，独立于 `Num6` 的一次性预设。
-- **真实无敌**：`Num8` 或 F9 切换，使用游戏原生 `ImmueDamage` 免伤。
-- **霸体**：`Num7` 或 F9 切换，使用游戏原生 `ImmueStiff` 免疫硬直。
-- **基础攻击 / 当前血量**：F9 一次性设置；基础攻击只写 `AtkBase`，当前血量只写 `Hp` 并保存预设；`Num*` 可把当前血量设为预设。
-- **恢复正常攻击力**：F9 按钮或 `Num/`，由游戏原生属性系统重算。
-- **方向键开关**：`↑` 识破/退寸必成功、`↓` 法术无冷却、`←` 翻滚必闪身、`→` 定身必瞬击。
-- **安全回速**：暂停、退出菜单或游戏线程长时间停顿时，自动把速度恢复到 1x。
-- **热键音效**：开关类热键有高/低音提示（需要 `sfx*.wav`）。
-- **BPOD 过滤**：隐藏常驻且不造成伤害的 BPOD 巨大攻击判定框；不影响闪身判定框。
-- **投射物/魔法场区分**：蓝/黄按实际可触发闪身的来源分类，而不是只看配置字段名。
-- **尺寸与显示修正**：支持 `CustomShape(5)` 的静态网格包围盒；投射物按 `CheckShapeIsValid` / `EnableSweepCheck` / `SweepDelayTimer` 门控；非伤害子弹按 `bHasDmgEffect` 过滤。
-- **事件与诊断日志**：记录 BANS、投射物、SkillEffect 触发、形状、绑定、速度/帧间隔和精确窗口监测；可用 `perf.on` / `diag.on` 按需开启性能/诊断日志。
+> 本 Mod 不包含 UE4SS、CSharpLoader、ShowInfo、游戏本体或游戏资源。请在作者官方页面下载前置。
 
 ---
 
-## 特别说明：与风灵月影的关系
+### 手动安装（不想用脚本时）
 
-本项目**没有针对风灵月影做专门的兼容适配**。风灵月影是闭源软件，早期尝试适配时遇到过兼容性问题，之后没有继续做适配。两者同时使用可能出现快捷键冲突、数值/时钟叠加等不可预期行为；需要使用风灵月影的其它功能时，建议单独运行并自行评估兼容性。
+先完成你选的通道 A 或 B。然后设 `<Game>` 为你的游戏目录，完全退出游戏。
 
-本项目以判定框可视化为核心，并集成少量常用的辅助功能（全局倍速、棍势预设、满棍势、真实无敌、霸体、识破/退寸、法术无冷却等）。希望它能为喜欢反复挑战、研究 Boss 招式和练习闪身/识破的玩家提供一些便利。
-
----
-
-## 运行要求
-
-- Windows 10/11 x64（Steam 版《黑神话：悟空》）
-- 已安装 **UE4SS v3.0.1 Beta #0**（黑猴适配包，Git SHA `bbdd918`，2024-08-29）
-- 已安装 **CSharpLoader 0.0.6 兼容版**
-- 本版本使用与当前工作机相同的加载器和游戏构建；其它游戏版本/加载器版本未验证
-
-本项目**不包含** UE4SS、CSharpLoader、游戏本体或其资源文件。前置下载和放置位置如下；**不要下错版本**：
-
-| 前置 | 在哪里下载 | 下载哪个文件 | 解压后放到哪里 |
-|---|---|---|---|
-| **UE4SS** | [Nexus Mods 黑猴专区 Files 页](https://www.nexusmods.com/blackmythwukong/mods/19?tab=files&file_id=400) | 主文件 **`WukongUE4SS 1.3`**（文件 ID 400，2024-08-29；不是其它版本/旧文件） | 把 `dwmapi.dll` 和整个 `ue4ss` 文件夹放到 `<Game>\b1\Binaries\Win64\` |
-| **CSharpLoader** | [GitHub 0.0.6 发布页](https://github.com/czastack/B1CSharpLoader/releases/tag/v0.0.6) | 直接下载 [B1CSharpLoader-compatible-0.0.6.zip](https://github.com/czastack/B1CSharpLoader/releases/download/v0.0.6/B1CSharpLoader-compatible-0.0.6.zip) | 把 `CSharpLoader` 文件夹和 `version.dll` 放到 `<Game>\b1\Binaries\Win64\` |
-
-> Nexus 页面里通常有多个文件和老版本：只下载 **`WukongUE4SS 1.3`**。不要用 GitHub 上的 UE4SS 通用版；也不要安装 CSharpLoader 最新 0.0.8（JIT 模式可能和其它修改器冲突，本项目验证的是 0.0.6）。
-> 已装好上述版本时，不要再覆盖/重装加载器；直接安装本 Mod 即可。
-
-安装加载器时不要覆盖已有的其它 Mod；本 Mod 只应新增自己的 Mod 目录并启用 Lua Mod 名称。
-
----
-
-## 手动安装 / 卸载
-
-### 手动安装
-
-设游戏安装目录为 `<Game>`，例如 `D:\Steam\steamapps\common\BlackMythWukong`。先完全退出游戏。
-
-1. 把 `dist\` 下的以下文件复制到
-   `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`：
+1. 把 `dist\` 下的这些文件复制到 `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`：
    - `BMWShapeBridge.dll`
    - `BMWSpeed.dll`
    - `sfx_on.wav`
    - `sfx_off.wav`
    - `menu_bg.jpg`（F9 面板背景）
-2. 把 `dist\main.lua` 复制到
-   `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\Scripts\main.lua`。
-3. 编辑 `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`，确保存在一行：
+2. 把 `dist\main.lua` 复制（覆盖）到 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\Scripts\main.lua`。
+3. 打开 `<Game>\b1\Binaries\Win64\ue4ss\Mods\mods.txt`，确保有一行：
    ```text
    BMWNativeObserver : 1
    ```
-   如果原来没有，在文件末尾添加即可。
+   没有就加在文件末尾，保存。
 4. 启动游戏。
 
-> 如加载器本身未安装或没有被注入，游戏不会加载 C# DLL 或 Lua 脚本；请先确认 UE4SS 和 CSharpLoader 正常工作。
+### 卸载 BMWHitbox（不伤及其他 Mod / 加载器）
 
-### 卸载
-
-1. 退出游戏。
+1. 完全退出游戏。
 2. 删除 `<Game>\b1\Binaries\Win64\CSharpLoader\Mods\BMWShapeBridge\`。
-3. 删除 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\`（如果该目录只有本 Mod 的文件）。
-4. 从 `ue4ss\Mods\mods.txt` 中删除或把 `BMWNativeObserver` 改为 `0`。
-5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\`（日志、预设等）。
-6. 不要删除整个 `CSharpLoader\` 或 `ue4ss\`，除非你确认没有安装其它 Mod。
+3. 删除 `<Game>\b1\Binaries\Win64\ue4ss\Mods\BMWNativeObserver\`（确认里面只有本 Mod 的文件）。
+4. 打开 `ue4ss\Mods\mods.txt`，删除 `BMWNativeObserver : 1` 这一行或改成 `BMWNativeObserver : 0`。
+5. 可选：删除 `%LOCALAPPDATA%\b1\shape_bridge\`（日志、预设）。
+6. **不要**为了卸载本 Mod 去删整个 `CSharpLoader\`、`ue4ss\` 或 `version.dll`——那会把数显/加载器/其它 Mod 一起删掉。要卸载数显，只移除 `CSharpLoader\Mods\ShowInfo`；要彻底移除某套加载器，先确认没有别的 C# Mod 还在用。
+
+---
+
+## 功能
+
+- **闪身判定框（蓝色）**：`BANS_GSAttackWarnning` 的攻击预警形状，以及带真实闪身窗口的子弹/法术场 warning。
+- **攻击判定框（黄色）**：`BANS_GSSweepCheck` 的伤害判定形状，以及投射物伤害体。
+- **技能效果范围（SkillEffect）**：通过 `BAN_GSTriggerEffect` 读取技能效果描述并绘制范围（当前支持 `AnnularSector` / `Circle`），用于补充 BANS 之外的伤害范围（例如部分闪电、冲击波）；显示跟随 `Num3` 攻击判定框。
+- **精确闪身窗口监测**：按 `BUS_PreciseDodgeComp` 的真实窗口写监测日志（默认关闭，见下）。
+- **全局速度**：`0.05x–20x`；正常走原生 `BMWSpeed.dll` 的 QPC 倍速，默认慢速预设 `0.1x`、快速预设 `10x`。若原生钩子不可用才回退 `SetGlobalTimeDilation`（v0.84 修复了回退复位）。
+- **F9 面板**：水墨风格独立浮层（1320×920）；判定框开关置顶可点（检测总开关、闪身判定框、攻击判定框、BPOD 身体框），下方是棍势 / 基础攻击 / 当前血量 / 速度、时间流速与状态开关，右侧按方向键 / Num / Ctrl 分组列出全部快捷键。
+- **棍势预设**：在 F9 里应用一次“棍势”会写入当前值并保存目标；以后按 `Num6` 一次性回到该值。`Num5` 是每 50 ms 补到上限的持续满棍势，两套独立。
+- **真实无敌**：`Num8` 或 F9 切换，使用游戏原生 `ImmueDamage` 免伤。
+- **霸体**：`Num7` 或 F9 切换，使用游戏原生 `ImmueStiff` 免疫硬直。
+- **基础攻击 / 当前血量**：F9 一次性设置；基础攻击只写 `AtkBase`，当前血量只写 `Hp` 并保存预设；`Num*` 把当前血量一次性设为预设（夹在 1–HpMax，不锁、不改 HpMax）。
+- **恢复正常攻击力**：F9 按钮或 `Num/`。内存里保存“首次编辑前原始 AtkBase”和“Mod 最后一次写入值”，恢复时用 `原始值 + (当前值 − 最后写入值)` 经游戏 setter 写回 `AtkBase`，既撤掉 Mod 写入，又保留编辑期间游戏自己让基础攻击发生的自然增减；不改 `AtkMul` / `DmgAddition`。
+- **方向键开关**：`↑` 识破/退寸必成功、`↓` 法术无冷却、`←` 翻滚必闪身、`→` 定身必瞬击。
+- **安全回速**：暂停、退出菜单或游戏线程长时间停顿时，自动把速度恢复到 1x；v0.84 同时修复了 `Num.` 在刚加速后复原不生效的问题。
+- **热键音效**：开关类热键有高/低音提示（需要 `sfx*.wav`）。
+- **BPOD 过滤 / 投射物分类 / 尺寸修正**：隐藏常驻且不造成伤害的 BPOD 巨大框；蓝黄按实际可触发闪身的来源分类；支持 `CustomShape(5)` 静态网格包围盒、投射物 sweep 门控、非伤害子弹过滤。
+- **事件与诊断日志**：记录 BANS、投射物、SkillEffect、形状/绑定、速度/帧间隔和精确窗口监测；`perf.on` / `diag.on` 按需开启。
+
+> **与风灵月影等修改器**：本项目没有做兼容适配。官方 CSharpLoader 0.0.8 默认开启 JIT，可能与风灵月影等修改器冲突；需要使用其它修改器时请单独运行。数显共存通道的加载器是 ShowInfo 自带版本，也不要和官方 0.0.8 或修改器混叠。
 
 ---
 
@@ -143,7 +209,9 @@
 
 启用类按键播放高音“叮”，关闭/复原类播放低音“叮”。
 
-> **Num0 不可用**：本机 UE4SS（2024-08-29 构建，3.x）有已知 bug，`Key.NUM_ZERO` 被错误映射到 Numpad9，所以本 Mod 不使用 Num0，改用 `Num1` 作为慢速/总开关，总开关改用 `Ctrl+Num1`。
+> **Num0 不可用**：本机 UE4SS（2024-08-29 构建，3.x）有已知 bug，`Key.NUM_ZERO` 被错误映射到 Numpad9，所以本 Mod 不使用 Num0。慢速预设是 `Num1`，检测总开关是 `Ctrl+Num1`。
+
+> **关于当前血量和寅虎**：`当前血量` / `Num*` 只是一次性写 `Hp`，不改战斗规则。**寅虎（六六村画中世界）是切磋不是生死战**：游戏自己的规则会在天命人残血时直接判挑战失败（社区实测也不触发救命毫毛/正常死亡流程）。把血量改得很低去打寅虎会被游戏自动判负，这是游戏机制，不是本 Mod 的 bug；要练寅虎时不要把当前血量改到残血。
 
 ---
 
@@ -165,7 +233,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 - **判定框**：`检测总开关`、`闪身判定框`、`攻击判定框`、`BPOD 身体框` 四个按钮，可直接点击切换（与对应热键等效）。
 - **数值调节**：显示当前棍势（含预设）、基础攻击和当前血量；输入后点“应用”。棍势“应用”会一次性写入当前值并保存预设目标；基础攻击只写 `AtkBase`；当前血量只写 `Hp`（夹在 1–HpMax）并保存到 `hp_preset.txt`。
 - **时间流速**：显示当前流速；输入速度后点“设定”；`切到慢速` / `切到快速` 按钮对应慢速/快速预设；`慢速预设` / `快速预设` 输入后点“保存并应用”，保存到 `speed_presets.txt`。
-- **状态开关**：`满棍势`、`无敌`、`霸体`，以及一次性按钮`恢复正常攻击力`。满棍势每 50 ms 补到上限，开启时手动棍势和 `Num6` 会被拒绝；无敌使用 `ImmueDamage` 真免伤（`Num8`）；霸体使用 `ImmueStiff` 免疫硬直（`Num7`）；`恢复正常攻击力`（`Num/`）让游戏重算属性，不改血量、棍势或倍速。旧版的自定义伤害减免输入已移除，需要免伤请用“无敌”按钮或 `Num8`。
+- **状态开关**：`满棍势`、`无敌`、`霸体`，以及一次性按钮`恢复正常攻击力`。满棍势每 50 ms 补到上限，开启时手动棍势和 `Num6` 会被拒绝；无敌使用 `ImmueDamage` 真免伤（`Num8`）；霸体使用 `ImmueStiff` 免疫硬直（`Num7`）；`恢复正常攻击力`（`Num/`）用编辑前快照撤销 Mod 对 `AtkBase` 的写入（保留期间游戏自然增减），不改血量、棍势或倍速。旧版的自定义伤害减免输入已移除，需要免伤请用“无敌”按钮或 `Num8`。
 - **快捷键**：右侧按“方向键 / Num 数字键 / Ctrl 组合”分组显示；方向键为 `↑` 识破/退寸、`↓` 法术无冷却、`←` 翻滚必闪身、`→` 定身必瞬击。
 - **预设棍势的使用**：
   1. 在战斗中看 F9 显示的当前棍势/上限。
@@ -203,7 +271,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ### 常见问题
 
-- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.82` 和 `HOOKS ON`。
+- **完全没有框**：确认已按 `Ctrl+Num1` 开启检测，并分别打开 `Num2`/`Num3`；确认日志出现 `init v0.84`、`JUDGE hooks installed`，且 `control.tsv` 里 `enabled=1`、`show_warn=1`、`show_dmg=1`。`init` 之后没有 `SPEEDHACK dll=...\BMWShapeBridge\BMWSpeed.dll` / `loaded` 说明加载器/路径不对（v0.84 专门修复了 Develop=1 时找不到 BMWSpeed.dll 的问题）。
 - **某一招没有闪身判定框**：先看 `bridge.log` 是否出现对应 warning 和 shape。有些 warning 在游戏数据里本身就是空 shape；有些招式只由特定动画段触发。也可能是版本变化导致 hook 失效。
 - **只有攻击判定框没有闪身判定框**：可能是投射物/魔法场的 warning 分类不同（魔法场需要 `bAttackWarningTriggerPreciseDodge=true`），或该 warning 确实没有开放闪身窗口。
 - **某个下砸/踩脚没有闪身判定框**：部分 warning 的判定形状只有 `PD_` socket，这类 warning 已按判定形状处理。若仍有缺框，开启精确窗口监测后反馈日志。
@@ -239,7 +307,7 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 
 ## 已知限制
 
-- 这是 **v0.82**，仅供学习、单机测试与个人调试；请先备份存档。
+- 这是 **v0.84**，仅供学习、单机测试与个人调试；请先备份存档。
 - `↑` 识破/退寸为测试功能：成功时化解伤害、HP 不变；未成功时会按游戏伤害真实扣血，当前版本不会回补。请在可接受风险下使用。
 - `↓` 法术无冷却只清零技能剩余冷却，不减少蓝耗、气力、棍势消耗，也不改变动作时长。
 - 游戏更新后反射字段、类名或资产结构可能变化，本 Mod 可能失效或崩溃；这类问题需要重新适配。
@@ -251,20 +319,22 @@ F9 打开水墨风格浮层（1320×920，背景 `menu_bg.jpg`，安装包会安
 - 剩余 BANS Lua hook 仍可能是未来闪退的来源；较高风险的对象生命周期 hook 和自动快照触发已移除。
 - 全局倍速基于 QPC 钩子，目标是影响游戏世界/菜单/过场等同一时钟的部分；不同 UI 是否全部跟随尚未完整验证。
 - 速度操作会改变游戏逻辑时间。不要在需要正常计时、联机或其它不希望改变时间的场景中使用。
+- **寅虎是切磋，不是生死战**：把“当前血量”/`Num*` 改到残血后去打寅虎，会被**游戏自身的切磋规则**直接判挑战失败（不是本 Mod 改动战败逻辑）。练习寅虎时不要把血量设到残血。
 - 与其它 C#/UMG Mod（尤其实时信息面板、调试面板）同时使用时，资源与游戏线程开销会叠加；遇到闪退/卡顿请先用最小 Mod 集复现。
+- **v0.84 只验证了两条通道**：A = 官方上游 CSharpLoader 0.0.8 原包 + 只装本 Mod（不装 ShowInfo）；B = ShowInfo v2.0-dev.7 或 v2.0-dev.8 自带 CSharpLoader + 对应 ShowInfo + 本 Mod。其它加载器/混装未验证。一周年 `10.1 / 10.1.0 / 10.1.5` 整合包（随包 BossRushV4 自身崩/空壳）、山月定制、ShowInfo dev.6 及以下均不适配。
 - 本 Mod 需要与游戏版本匹配的加载器；加载器或游戏更新后不保证直接兼容。
-- 与风灵月影没有专门的兼容适配，详见上文的“特别说明”。
+- 与风灵月影等修改器没有专门的兼容适配；官方 0.0.8 默认 JIT，尤其不要混用。
 
 ---
 
 ## 反馈问题时请附上
 
-- 版本号（应看到 `init v0.82`）。
+- 版本号（应看到 `init v0.84`）。
 - 发生了哪些招式/阶段，闪身判定框还是攻击判定框缺失。
 - 新功能（无敌/霸体/方向键开关）的问题请说明对应热键和是否已打开。
 - `bridge.log` 相关时间段（可附完整文件）以及 `events.tsv.lua.log`。
 - 若反馈精确窗口问题，提供开启 `monitor.on` 后的 `MON` 行。
-- 游戏版本、CSharpLoader/UE4SS 版本、是否有其它 Mod 或修改器同时启用。
+- 游戏版本、你选的通道（A = 官方 CSharpLoader 0.0.8 无 ShowInfo；B = ShowInfo dev.7/dev.8 自带加载器，写明哪版数显）、UE4SS 版本，以及是否有其它 Mod 或修改器同时启用。
 
 ---
 
