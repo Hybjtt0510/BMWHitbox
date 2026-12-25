@@ -29,7 +29,7 @@ namespace BMWShapeBridge
     public class ShapeBridgeMod : ICSharpMod
     {
         public string Name { get { return "BMWShapeBridge"; } }
-        public string Version { get { return "0.852"; } }
+        public string Version { get { return "0.856"; } }
 
         // v1.1：段数下调（几何精度略降，控件数直接降 1/3）
         private const int SPHERE_SEGMENTS = 16;
@@ -78,6 +78,9 @@ namespace BMWShapeBridge
             public bool Absolute;
             public FVector OffA;
             public FVector OffB;
+            // v1.23（公开 0.856）：随当前 Socket 世界旋转每帧重算的胶囊/盒线。
+            // OffA/OffB 存的是 shape 局部偏量；旧球体线不走这里，仍按原平移方式。
+            public SocketPose Pose;
             public FVector WorldA;
             public FVector WorldB;
             public string Key;
@@ -96,6 +99,37 @@ namespace BMWShapeBridge
             public bool ColorSteady;
             // v1.12.2：GP 自触发时在角色中心画 0.2s 的临时黄框；不受 show_dmg 隐藏开关影响。
             public bool AlwaysShow;
+        }
+
+        // 同一 Socket 上的多条线共享一次 GetSocketTransform；每帧只查询一次。
+        // 旋转顺序严格照游戏 BUS_SweepCheckHitComp.AttackWarnningCheck：
+        //   Q = SocketWorldQ * Quat(X, shapeRot.X) * Quat(Y, shapeRot.Y) * Quat(Z, shapeRot.Z)
+        // 注意 shape.Rotation 的三轴不是 FRotator 的 Pitch/Yaw/Roll 映射；旧代码用错了轴。
+        private class SocketPose
+        {
+            public USkeletalMeshComponent Mesh;
+            public FName Socket;
+            public FVector ShapeRot;
+            public bool WarningShape;
+            public int Stamp = -1;
+            public FVector Location;
+            public FQuat Rotation;
+            public FQuat ShapeRotation;
+
+            public bool Refresh(int stamp)
+            {
+                if (Stamp == stamp) return true;
+                try
+                {
+                    FTransform tf = Mesh.GetSocketTransform(Socket, ERelativeTransformSpace.RTS_World);
+                    Location = tf.Translation;
+                    Rotation = tf.Rotation;
+                }
+                catch { return false; }
+                ShapeRotation = ComposeShapeRotation(Rotation, ShapeRot, WarningShape);
+                Stamp = stamp;
+                return true;
+            }
         }
 
         // v1.9.2：直接轮询攻击者当前的 AttackWarningConfigMap，不再只等 Lua 文件事件。
@@ -170,8 +204,14 @@ namespace BMWShapeBridge
         private static string _lastCalib = "";
         private static double _animMs;
         private static int _lastRealMs;
+        private static int _socketPoseStamp;
+        private static int _socketPoseDiagCount;
+        private static bool _socketPoseFailLogged;
         private static int _lastProjRefresh;
         private static int _lastScanMs;
+        // v0.853：BANS_GSSpawnBullets 事件到达后立即扫描并短时连扫，不再被 400ms 定期扫描节流。
+        private static int _lastForcedScanMs;
+        private static int _scanBurstUntilMs;
         private static int _lastBossMontageLogMs;
         private static bool _skillDescLogged;
         private static bool _unitDebugLogged;
@@ -1250,6 +1290,14 @@ namespace BMWShapeBridge
                         if (ApplyFallbackDilation()) _fallbackDilationActive = false;
                     }
                 }
+                // v0.853：spawn 事件后的短时强制扫描，即使当前没有任何 binding 也要跑；
+                // 否则短命投射物会在下一次 400ms 扫描前就死亡/命中（慢速时才拖得到）。
+                int nowScan = Environment.TickCount;
+                if (_scanBurstUntilMs != 0)
+                {
+                    if (unchecked(nowScan - _scanBurstUntilMs) > 0) _scanBurstUntilMs = 0;
+                    else ScanProjectiles(true);
+                }
                 if (_wantUpdates) UpdateAll();
                 UpdatePreciseMonitor();
                 int dropped = System.Threading.Interlocked.Exchange(ref _eventDropped, 0);
@@ -1980,6 +2028,7 @@ namespace BMWShapeBridge
                         if (v != _showWarn)
                         {
                             _showWarn = v;
+                            Log("DISPLAY showWarn=" + (v ? 1 : 0) + " showDmg=" + (_showDamage ? 1 : 0));
                             // Rebuild projectiles once the game thread next runs: whether
                             // damage bindings exist is decided at build time (duplicate
                             // warning/damage geometry), so in-flight projectiles must be
@@ -1993,6 +2042,7 @@ namespace BMWShapeBridge
                         if (v != _showDamage)
                         {
                             _showDamage = v;
+                            Log("DISPLAY showWarn=" + (_showWarn ? 1 : 0) + " showDmg=" + (v ? 1 : 0));
                             // 投射物若是黄框关闭时首次被扫描到，BuildProjectileShapes 会按
                             // “不创建黄框”直接完成构建；之后只把开关设回 1 不会补回这些黄框。
                             // 显示开关变化时重建在场投射物，使离场前重新开启也能立即恢复。
@@ -2639,6 +2689,7 @@ namespace BMWShapeBridge
             }
             try
             {
+            _socketPoseStamp++;
             for (int i = Bindings.Count - 1; i >= 0; i--)
             {
                 Binding b = Bindings[i];
@@ -2680,8 +2731,24 @@ namespace BMWShapeBridge
                     FVector c;
                     try { c = b.Mesh.GetSocketLocation(b.Socket); }
                     catch { RemoveAt(i); continue; }
-                    pa = new FVector { mX = c.mX + b.OffA.mX, mY = c.mY + b.OffA.mY, mZ = c.mZ + b.OffA.mZ };
-                    pb = new FVector { mX = c.mX + b.OffB.mX, mY = c.mY + b.OffB.mY, mZ = c.mZ + b.OffB.mZ };
+                    FVector oa = b.OffA;
+                    FVector ob = b.OffB;
+                    if (b.Pose != null)
+                    {
+                        // v1.23：局部偏量不能用创建时冻结的世界方向；每帧按游戏同一
+                        // 四元数组合重转，Socket 从横劈转到竖劈/落地时朝向才能跟随。
+                        if (b.Pose.Stamp != _socketPoseStamp && !b.Pose.Refresh(_socketPoseStamp))
+                        {
+                            RemoveAt(i);
+                            continue;
+                        }
+                        c = b.Pose.Location;
+                        FQuat q = b.Pose.ShapeRotation;
+                        try { oa = q.RotateVector(oa); ob = q.RotateVector(ob); }
+                        catch { RemoveAt(i); continue; }
+                    }
+                    pa = new FVector { mX = c.mX + oa.mX, mY = c.mY + oa.mY, mZ = c.mZ + oa.mZ };
+                    pb = new FVector { mX = c.mX + ob.mX, mY = c.mY + ob.mY, mZ = c.mZ + ob.mZ };
                 }
                 else if (b.UseActor)
                 {
@@ -2743,7 +2810,7 @@ namespace BMWShapeBridge
                 if (world == null) continue;
 
                 FVector2D a, e;
-                // v0.851：整段一起投影并在相机近裁剪面裁段；只有真实在镜头后且没有可见交段时才隐藏。
+                // v0.86：整段一起投影并在相机近裁剪面裁段；只有真实在镜头后且没有可见交段时才隐藏。
                 if (!HitboxWidgetFactory.ProjectSegmentToCanvas(world, pa, pb, out a, out e))
                 {
                     SetVisible(b, false);
@@ -2981,7 +3048,8 @@ namespace BMWShapeBridge
                 if (kind == "spawn" || kind == "caster")
                 {
                     Log("EVENT " + kind + " " + name + " owner=" + owner);
-                    ScanProjectiles();
+                    _scanBurstUntilMs = unchecked(Environment.TickCount + 180);
+                    ScanProjectiles(true);
                     return;
                 }
                 if (kind.StartsWith("other:", StringComparison.Ordinal)) return;
@@ -3768,17 +3836,58 @@ namespace BMWShapeBridge
             };
         }
 
-        private static FRotator ShapeRotation(USkeletalMeshComponent mesh, FName socket, FVector shapeRot)
+        // v1.23（公开 0.856）：从游戏 BUS_SweepCheckHitComp 的 IL 取同一个公式。
+        // 攻击预警（蓝）走 AttackWarnningCheck：shape.Rotation 的 X/Y/Z 是依次绕
+        // 当前 Socket 局部 X/Y/Z 轴旋转的角度（度），组合在 Socket 世界四元数右侧。
+        // 普通 sweep 的盒/胶囊走 SingleSweepCheck：shape.Rotation 当作方向向量，
+        // 用 ToOrientationQuat 后同样右乘 Socket 世界四元数。
+        // 旧实现把 X/Y/Z 错塞进 FRotator 的 Pitch/Yaw/Roll，且只在创建时算一次，
+        // 所以 (0,90,0) 被绕 Z 轴转（胶囊长轴仍在竖直 Z），横劈必然垂直于刀。
+        private static FQuat ComposeShapeRotation(FQuat socketWorld, FVector shapeRot, bool warningShape)
         {
-            FRotator sock = default(FRotator);
-            try { sock = mesh.GetSocketRotation(socket); } catch { }
-            FRotator shape = new FRotator
+            if (warningShape)
             {
-                mPitch = shapeRot.mX,
-                mYaw = shapeRot.mY,
-                mRoll = shapeRot.mZ
-            };
-            try { return UMathLibrary.ComposeRotators(sock, shape); } catch { return sock; }
+                const double deg2rad = Math.PI / 180.0;
+                FQuat q = socketWorld;
+                q = q * new FQuat(new FVector { mX = 1.0, mY = 0.0, mZ = 0.0 }, shapeRot.mX * deg2rad);
+                q = q * new FQuat(new FVector { mX = 0.0, mY = 1.0, mZ = 0.0 }, shapeRot.mY * deg2rad);
+                q = q * new FQuat(new FVector { mX = 0.0, mY = 0.0, mZ = 1.0 }, shapeRot.mZ * deg2rad);
+                return q;
+            }
+            try { return socketWorld * shapeRot.ToOrientationQuat(); }
+            catch { return socketWorld; }
+        }
+
+        private static SocketPose CreateSocketPose(string key, USkeletalMeshComponent mesh, FName socket,
+                                                   FVector shapeRot, bool warning)
+        {
+            SocketPose pose = new SocketPose();
+            pose.Mesh = mesh;
+            pose.Socket = socket;
+            pose.ShapeRot = shapeRot;
+            pose.WarningShape = warning;
+            if (!pose.Refresh(0))
+            {
+                if (!_socketPoseFailLogged)
+                {
+                    _socketPoseFailLogged = true;
+                    Log("SOCKPOSE FAIL " + ShortName(key) + " sock=" + socket);
+                }
+                return null;
+            }
+            if (_monitorEnabled && warning && _socketPoseDiagCount < 40)
+            {
+                _socketPoseDiagCount++;
+                FQuat q = pose.ShapeRotation;
+                FVector ax = q.RotateVector(new FVector { mX = 1.0, mY = 0.0, mZ = 0.0 });
+                FVector ay = q.RotateVector(new FVector { mX = 0.0, mY = 1.0, mZ = 0.0 });
+                FVector az = q.RotateVector(new FVector { mX = 0.0, mY = 0.0, mZ = 1.0 });
+                Log("SOCKPOSE " + ShortName(key) + " sock=" + socket +
+                    " mode=" + (warning ? "warn" : "sweep") +
+                    " shapeRot=" + Fmt(shapeRot) + " loc=" + Fmt(pose.Location) +
+                    " axisX=" + Fmt(ax) + " axisY=" + Fmt(ay) + " axisZ=" + Fmt(az));
+            }
+            return pose;
         }
 
         private static void AddSocketSphere(string key, USkeletalMeshComponent mesh, FName socket, float radius,
@@ -3804,8 +3913,8 @@ namespace BMWShapeBridge
             float hx = (float)Math.Abs(scale.mX) > 0.01f ? (float)Math.Abs(scale.mX) : radius;
             float hy = (float)Math.Abs(scale.mY) > 0.01f ? (float)Math.Abs(scale.mY) : radius;
             float hz = (float)Math.Abs(scale.mZ) > 0.01f ? (float)Math.Abs(scale.mZ) : radius;
-            FRotator rot = ShapeRotation(mesh, socket, shapeRot);
-            FVector worldOff = RotateByRot(rot, fixedOffset);
+            SocketPose pose = CreateSocketPose(key, mesh, socket, shapeRot, warning);
+            if (pose == null) return;
             FVector[] c = new FVector[8];
             int idx = 0;
             for (int ix = -1; ix <= 1; ix += 2)
@@ -3813,7 +3922,8 @@ namespace BMWShapeBridge
                     for (int iz = -1; iz <= 1; iz += 2)
                     {
                         FVector local = new FVector { mX = ix * hx, mY = iy * hy, mZ = iz * hz };
-                        c[idx++] = AddVec(RotateByRot(rot, local), worldOff);
+                        // 只存局部角点（含 fixedOffset）；世界朝向由共享 Pose 每帧重算。
+                        c[idx++] = AddVec(local, fixedOffset);
                     }
             int[,] edges = new int[,] {
                 {0,1},{1,3},{3,2},{2,0},
@@ -3821,7 +3931,7 @@ namespace BMWShapeBridge
                 {0,4},{1,5},{2,6},{3,7}
             };
             for (int i = 0; i < edges.GetLength(0); i++)
-                AddSocketLine(key, mesh, socket, c[edges[i, 0]], c[edges[i, 1]], world, warning, dur, 1.3f);
+                AddSocketRotatedLine(key, pose, c[edges[i, 0]], c[edges[i, 1]], world, warning, dur, 1.3f);
         }
 
         private static void AddSocketCapsule(string key, USkeletalMeshComponent mesh, FName socket, float radius,
@@ -3843,8 +3953,8 @@ namespace BMWShapeBridge
                 AddSocketSphere(key, mesh, socket, ringRadius, fixedOffset, world, warning, dur, segments);
                 return;
             }
-            FRotator rot = ShapeRotation(mesh, socket, shapeRot);
-            FVector worldOff = RotateByRot(rot, fixedOffset);
+            SocketPose pose = CreateSocketPose(key, mesh, socket, shapeRot, warning);
+            if (pose == null) return;
             for (int i = 0; i < segments; i++)
             {
                 double a0 = Math.PI * 2.0 * i / segments;
@@ -3853,8 +3963,8 @@ namespace BMWShapeBridge
                 {
                     FVector p0 = new FVector { mX = (float)Math.Cos(a0) * ringRadius, mY = (float)Math.Sin(a0) * ringRadius, mZ = s * half };
                     FVector p1 = new FVector { mX = (float)Math.Cos(a1) * ringRadius, mY = (float)Math.Sin(a1) * ringRadius, mZ = s * half };
-                    AddSocketLine(key, mesh, socket, AddVec(RotateByRot(rot, p0), worldOff),
-                                  AddVec(RotateByRot(rot, p1), worldOff), world, warning, dur, 1.3f);
+                    AddSocketRotatedLine(key, pose, AddVec(p0, fixedOffset), AddVec(p1, fixedOffset),
+                                        world, warning, dur, 1.3f);
                 }
             }
             double[] ang = new double[] { 0, Math.PI * 0.5, Math.PI, Math.PI * 1.5 };
@@ -3862,8 +3972,38 @@ namespace BMWShapeBridge
             {
                 FVector a = new FVector { mX = (float)Math.Cos(ang[i]) * ringRadius, mY = (float)Math.Sin(ang[i]) * ringRadius, mZ = -half };
                 FVector b = new FVector { mX = a.mX, mY = a.mY, mZ = half };
-                AddSocketLine(key, mesh, socket, AddVec(RotateByRot(rot, a), worldOff),
-                              AddVec(RotateByRot(rot, b), worldOff), world, warning, dur, 1.3f);
+                AddSocketRotatedLine(key, pose, AddVec(a, fixedOffset), AddVec(b, fixedOffset),
+                                    world, warning, dur, 1.3f);
+            }
+        }
+
+        private static void AddSocketRotatedLine(string key, SocketPose pose, FVector localA, FVector localB,
+                                                 UWorld world, bool warning, int dur, float thick)
+        {
+            try
+            {
+                FQuat q = pose.ShapeRotation;
+                FVector oa = q.RotateVector(localA);
+                FVector ob = q.RotateVector(localB);
+                FVector c = pose.Location;
+                FVector pa = new FVector { mX = c.mX + oa.mX, mY = c.mY + oa.mY, mZ = c.mZ + oa.mZ };
+                FVector pb = new FVector { mX = c.mX + ob.mX, mY = c.mY + ob.mY, mZ = c.mZ + ob.mZ };
+                Binding b = AddLinePair(key, pa, pb, world, warning, dur, thick, pose.Mesh, pose.Socket,
+                                        localA, localB, null, false, false);
+                if (b != null)
+                {
+                    // UseSocket 分支发现 Pose 后：OffA/OffB 是局部量，按当前帧 ShapeRotation 重转。
+                    b.Pose = pose;
+                }
+            }
+            catch (Exception e)
+            {
+                if (warning && _monitorEnabled && _warnLineFailCount < 30)
+                {
+                    _warnLineFailCount++;
+                    Log("WARN LINE FAIL " + ShortName(key) + " sock=" + pose.Socket +
+                        " " + e.GetType().Name + ": " + e.Message);
+                }
             }
         }
 
@@ -3950,12 +4090,12 @@ namespace BMWShapeBridge
             return false;
         }
 
-        private static void AddLinePair(string key, FVector pa, FVector pb, UWorld world, bool warning, int dur, float thick,
+        private static Binding AddLinePair(string key, FVector pa, FVector pb, UWorld world, bool warning, int dur, float thick,
                                          USkeletalMeshComponent mesh, FName socket, FVector offA, FVector offB,
                                          USceneComponent comp, bool useComp, bool never, int tailMs = 150,
                                          int growMs = 0, int fadeMs = 0, bool alwaysShow = false)
         {
-            if (world == null) return;
+            if (world == null) return null;
             if (!alwaysShow && warning && !_showWarn)
             {
                 if (_monitorEnabled && _warnSkipShowCount < 20)
@@ -3963,9 +4103,9 @@ namespace BMWShapeBridge
                     _warnSkipShowCount++;
                     Log("WARN SKIP showWarn=0 key=" + ShortName(key));
                 }
-                return;
+                return null;
             }
-            if (!alwaysShow && !warning && !_showDamage) return;
+            if (!alwaysShow && !warning && !_showDamage) return null;
             if (Bindings.Count >= MAX_BINDINGS)
             {
                 if (warning)
@@ -3983,7 +4123,7 @@ namespace BMWShapeBridge
                         _warnDropped++;
                         if (_warnDropped == 1 || (_warnDropped % 100) == 0)
                             Log("WARN LIMIT dropped " + ShortName(key) + " bindings=" + Bindings.Count + " dropped=" + _warnDropped);
-                        return;
+                        return null;
                     }
                 }
                 else
@@ -3994,7 +4134,7 @@ namespace BMWShapeBridge
                         _widgetLimitLogged = true;
                         Log("BINDING LIMIT " + MAX_BINDINGS + " reached, skip new damage shapes");
                     }
-                    return;
+                    return null;
                 }
             }
             FVector2D a, e;
@@ -4032,7 +4172,7 @@ namespace BMWShapeBridge
                 HitboxWidgetFactory.Destroy(glow3Box);
                 HitboxWidgetFactory.Destroy(glow2Box);
                 HitboxWidgetFactory.Destroy(glowBox);
-                return;
+                return null;
             }
             try { core.SetVisibility(ESlateVisibility.Collapsed); } catch { }
             try { if (glowBox != null) glowBox.SetVisibility(ESlateVisibility.Collapsed); } catch { }
@@ -4087,6 +4227,7 @@ namespace BMWShapeBridge
             _bindingCount = Bindings.Count;
             if (_bindingCount > _peakBindingCount) _peakBindingCount = _bindingCount;
             _wantUpdates = true;
+            return b;
         }
 
         // BAN_GSTriggerEffect + FUStSkillEffectDesc are used by every unit, not
@@ -5045,6 +5186,8 @@ namespace BMWShapeBridge
         //   - 中心 50³ + 外圈扩散波：石猿 anshen/fire_Outer、皓斧 db、二郎神 axe_donut；
         //   - 黄眉 AntiASS：SM_Tube_01 的 local bounds=10000,10000,2000，但 CheckComp WorldScale=0.04，
         //     真实半尺寸=400,400,80。旧代码漏掉缩放，按 20000cm 画成巨大黄框并随 actor 活 10.1s。
+        //   - 夜叉王 Dao60MSector：SM_HongHaiEr_02A_Bullet_Shape local e=258,417,50、WorldScale=10,10,3，
+        //     真实半尺寸=2580,4170,150。旧代码漏掉缩放，把整段大刀气画成只有约1/10大小的盒子。
         // 其它 type=5 custom check（黄风大圣 Bullet_06、二郎神 laser、石猿 iceblast 等）
         // 的 local bounds 本来就有各自含义，不能套用这套缩放，否则会凭空出现大方框。
         private static bool UseCustomMeshWorldScale(string name)
@@ -5054,7 +5197,8 @@ namespace BMWShapeBridge
                 || name.IndexOf("BP_mgd_yuan_MengHuanPY_fire_Outer_C_", StringComparison.OrdinalIgnoreCase) >= 0
                 || name.IndexOf("BP_hys_niumo_01_db_C_", StringComparison.OrdinalIgnoreCase) >= 0
                 || name.IndexOf("BP_mgd_yangjian_01_axe_donut_C_", StringComparison.OrdinalIgnoreCase) >= 0
-                || name.IndexOf("MF_LYS_HuangMei_03_AntiASS_C_", StringComparison.OrdinalIgnoreCase) >= 0;
+                || name.IndexOf("MF_LYS_HuangMei_03_AntiASS_C_", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BP_HYS_HongHaiEr_02A_Dao60MSector_C_", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static string FormatIntArray(TArrayReadWrite<int> arr)
@@ -5230,11 +5374,12 @@ namespace BMWShapeBridge
                 return;
             }
 
-            // v1.8.4：可闪身子弹的 warning 几何与伤害体完全重合时（atk0601/0602 等
-            // extend=0、offset=0），原先会先画蓝 warning、再画黄 damage，黄色叠在上面把蓝框盖住。
-            // 两框完全重合时只保留蓝框；若蓝框显示关着，则仍保留黄 damage（黄框模式仍可用）。
-            // v1.12.8：不可闪的 warning（dodgeWarn=False）第一遍已经按黄框绘制；若几何重合
-            // 还执行 damage 第二遍，会把同一黄框画两次（黄眉裂缝 24→12 条，金身 48→24 条）。
+            // v1.12.8：不可闪的 warning（dodgeWarn=False）本身已经按黄框绘制；若几何重合
+            // 还执行 damage 第二遍，会把同一黄框画两次（黄眉裂缝 24→12 条，金身 48→24 条），
+            // 所以只对这种非闪身 warning 去重。
+            // v0.855：恢复“蓝黄完全重叠时蓝优先”的规则。v0.853 把同几何 warning+damage 两套
+            // 全画出来，实测出现半黄半蓝的边且随视角变化抖动/发白；用户确认完全重叠且蓝开着
+            // 只应显示蓝框，取消蓝显示时才显示黄 damage。非重叠的仍先画黄 damage 再画蓝 warning。
             bool sameAsDamage = Math.Abs(extend) < 0.01f &&
                 Math.Abs(warnOffset.mX) < 0.01f && Math.Abs(warnOffset.mY) < 0.01f && Math.Abs(warnOffset.mZ) < 0.01f;
             bool skipDuplicateDamage = warning && sameAsDamage && (!dodgeWarning || _showWarn);
@@ -5475,6 +5620,27 @@ namespace BMWShapeBridge
             }
 
             float shownRadius = radius > 0.5f ? radius : (float)Math.Max(extent.mX, Math.Max(extent.mY, extent.mZ));
+            if (!skipDuplicateDamage)
+            {
+                if (shape == 1) AddCompSphere(rec.Key, center, radius, default(FVector), world, false, 800, 1.3f, true);
+                else if (shape == 2)
+                {
+                    if (shapeType == 5 && rec.CustomIsSphere)
+                        AddCompEllipsoid(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
+                    else if (shapeType == 5 && rec.CustomIsCylinder)
+                        AddCompCylinder(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
+                    else
+                        AddCompBox(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true,
+                            shapeType == 5 && UseCustomMeshWorldScale(rec.Name));
+                }
+                else
+                {
+                    float h = 0f;
+                    try { h = capsule.GetScaledCapsuleHalfHeight(); } catch { }
+                    AddCompCapsule(rec.Key, center, radius, h, default(FVector), world, false, 800, 1.3f, true);
+                }
+            }
+
             if (warning)
             {
                 float wr = shownRadius + Math.Max(0f, extend);
@@ -5496,27 +5662,6 @@ namespace BMWShapeBridge
                     float h = 0f;
                     try { h = capsule.GetScaledCapsuleHalfHeight() + extend; } catch { }
                     AddCompCapsule(rec.Key, center, wr, h, wo, world, dodgeWarning, 800, 1.2f, true);
-                }
-            }
-
-            if (!skipDuplicateDamage)
-            {
-                if (shape == 1) AddCompSphere(rec.Key, center, radius, default(FVector), world, false, 800, 1.3f, true);
-                else if (shape == 2)
-                {
-                    if (shapeType == 5 && rec.CustomIsSphere)
-                        AddCompEllipsoid(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
-                    else if (shapeType == 5 && rec.CustomIsCylinder)
-                        AddCompCylinder(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true, true);
-                    else
-                        AddCompBox(rec.Key, center, extent, default(FVector), world, false, 800, 1.3f, true,
-                            shapeType == 5 && UseCustomMeshWorldScale(rec.Name));
-                }
-                else
-                {
-                    float h = 0f;
-                    try { h = capsule.GetScaledCapsuleHalfHeight(); } catch { }
-                    AddCompCapsule(rec.Key, center, radius, h, default(FVector), world, false, 800, 1.3f, true);
                 }
             }
 
@@ -6013,12 +6158,21 @@ namespace BMWShapeBridge
             }
         }
 
-        private static void ScanProjectiles()
+        private static void ScanProjectiles(bool force = false)
         {
             if (_lastWorld == null) return;
             int now = Environment.TickCount;
-            if (now - _lastScanMs < 400) return;
-            _lastScanMs = now;
+            if (force)
+            {
+                // 多个 spawn notify 可能同一毫秒到达；25ms 合并一次足够抓到刚生成的 actor。
+                if (unchecked(now - _lastForcedScanMs) < 25) return;
+                _lastForcedScanMs = now;
+            }
+            else
+            {
+                if (now - _lastScanMs < 400) return;
+                _lastScanMs = now;
+            }
             try
             {
                 TObjectIterator<BGUProjectileBaseActor> it = UObject.GetObjects<BGUProjectileBaseActor>(
